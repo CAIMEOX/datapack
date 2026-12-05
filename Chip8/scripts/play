@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Install the arcade into a dedicated local world and launch Minecraft Java 26.3."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LAKE = ROOT / ".lake"
+WORLD = "CHIP-8 Arcade"
+
+
+def install(run):
+    world = run / "saves" / WORLD
+    session = world / "session.lock"
+    if session.is_file():
+        with session.open("rb") as f:
+            try:
+                fcntl.lockf(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("Close the arcade world before updating its datapack.")
+    target = world / "datapacks/chip8.zip"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        staged = Path(temp) / target.name
+        shutil.copyfile(LAKE / "build/datapack-zips/Chip8/Chip8.game.zip", staged)
+        staged.replace(target)
+    options = run / "options.txt"
+    settings = {"onboardAccessibility": "false", "tutorialStep": "none", "guiScale": "2",
+                "renderDistance": "6", "simulationDistance": "5", "pauseOnLostFocus": "false",
+                "enableVsync": "false", "maxFps": "60", "bobView": "false"}
+    if not options.exists():
+        options.write_text("".join(f"{k}:{v}\n" for k, v in settings.items()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--smoke", action="store_true", help="exercise two games in a fresh client world and capture the screen")
+    modes.add_argument("--prepare-only", action="store_true", help="build the optional client helper without opening a window")
+    parser.add_argument("--offline", action="store_true", help="use cached Gradle dependencies")
+    args = parser.parse_args()
+    subprocess.run([ROOT / "scripts/build"], cwd=ROOT, check=True)
+    run = Path(tempfile.mkdtemp(prefix="play-smoke.", dir=LAKE)) if args.smoke else LAKE / "play"
+    run.mkdir(exist_ok=True)
+    with (run / ".launch.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.exit(1, "The arcade client is already open.\n")
+        install(run)
+        java_home = os.getenv("CHIP8_JAVA_HOME") or os.getenv("JAVA_HOME")
+        if not java_home and Path("/opt/homebrew/opt/openjdk@25").is_dir():
+            java_home = "/opt/homebrew/opt/openjdk@25"
+        java = str(Path(java_home) / "bin/java") if java_home else "java"
+        project = ROOT / "play-client"
+        cmd = [java]
+        if java_home:
+            cmd.append(f"-Dorg.gradle.java.home={java_home}")
+        cmd += ["-classpath", str(project / "gradle/wrapper/gradle-wrapper.jar"),
+                "org.gradle.wrapper.GradleWrapperMain", "-p", str(project), "--console=plain",
+                "-Pchip8RunDir=" + str(run)]
+        if args.offline:
+            cmd.append("--offline")
+        if args.smoke:
+            cmd.append("-Pchip8Smoke")
+        cmd.append("classes" if args.prepare_only else "runClient")
+        log = run / "launcher.log"
+        print(f"Client log: {log}", flush=True)
+        with log.open("w") as stream:
+            result = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
+        if result.returncode:
+            print("\n".join(log.read_text().splitlines()[-45:]))
+            raise SystemExit(result.returncode)
+        if args.smoke:
+            status = run / "smoke.json"
+            if not status.is_file() or json.loads(status.read_text())["status"] != "passed":
+                parser.exit(1, f"Client smoke did not pass. See {log}\n")
+            print("Screenshots:", run / "screenshots")
+
+
+if __name__ == "__main__":
+    main()

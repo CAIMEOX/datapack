@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:function",
+  "function": "chip8_test:cabinet",
+  "environment": "minecraft:default",
+  "structure": "chip8_test:room",
+  "max_ticks": 300,
+  "setup_ticks": 3,
+  "required": true
+}

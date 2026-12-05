@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "oria_play",
+  "version": "1.0.0",
+  "name": "Oria Play",
+  "environment": "client",
+  "entrypoints": {"client": ["dev.caimeo.oriaplay.PlayClient"]},
+  "depends": {"fabricloader": ">=0.19.5", "fabric-api": "*", "minecraft": "26.3", "java": ">=25"}
+}

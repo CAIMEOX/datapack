@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+  "")
+    lake build +Chip8:datapack +Chip8:datapackZip
+    echo ".lake/build/datapack-zips/Chip8/Chip8.game.zip"
+    ;;
+  --acceptance)
+    lake build +Chip8Tests.Pack:datapack
+    echo ".lake/build/datapacks/Chip8Tests.Pack/Chip8Tests.pack"
+    ;;
+  *) echo "usage: scripts/build [--acceptance]" >&2; exit 2 ;;
+esac

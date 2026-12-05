@@ -1,0 +1,12 @@
+{
+  "down": {
+    "released": "6afa2a5dbdfc048f305842a10ae20b060f17282f11d4c1b5869daeb8718ffb63",
+    "bothHeld": "6899a0777eded0ff2f3e6384e1e0fad81059682749e95be23920bc0f66698f08",
+    "onlyFHeld": "0d6f2d79e38c163a9f9b9216566a4088e3516be1e0feb352cf85967541262c29"
+  },
+  "up": {
+    "released": "7def724f9eb3572abbe225ee049e29c9ce3fbbca4301c022723c8c5d3fdfcd65",
+    "bothHeld": "213aca70ff9e54c2089d502f40ba40d2d8f80125c417f2cfe157f10b7103d5c6",
+    "onlyFHeld": "0a4a9a68f5d7f06db31560bfd86e6e875a3c9dae6c7cc34483473dcb45e6a0fd"
+  }
+}

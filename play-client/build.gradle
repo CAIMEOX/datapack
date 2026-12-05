@@ -1,0 +1,25 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.13'
+}
+
+version = '1.0.0'
+group = 'dev.caimeo.oriaplay'
+repositories { mavenCentral() }
+
+def game = new groovy.json.JsonSlurper().parse(file('../../oria/minecraft-26.3.lock.json'))
+dependencies {
+    minecraft "com.mojang:minecraft:${game.minecraftVersion}"
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.160.4+26.3'
+}
+
+java { toolchain.languageVersion = JavaLanguageVersion.of(game.javaMajor as Integer) }
+
+loom {
+    runs {
+        client {
+            runDir providers.gradleProperty('oriaPlayDir').getOrElse('run')
+            programArgs '--username', 'OriaPlayer', '--width', '1280', '--height', '800'
+        }
+    }
+}

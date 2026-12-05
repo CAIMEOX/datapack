@@ -1,0 +1,27 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.13'
+}
+
+version = '1.0.0'
+group = 'dev.caimeo.chip8'
+repositories { mavenCentral() }
+
+def game = new groovy.json.JsonSlurper().parse(file('../minecraft-26.3.lock.json')).minecraftVersion
+dependencies {
+    minecraft "com.mojang:minecraft:${game}"
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.160.4+26.3'
+}
+
+java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
+
+loom {
+    runs {
+        client {
+            runDir providers.gradleProperty('chip8RunDir').getOrElse('../.lake/play')
+            programArgs '--username', 'ArcadePlayer', '--uuid', 'a0563a2e-1224-48e3-9ac7-c0f993058398',
+                '--width', '1280', '--height', '800'
+            if (providers.gradleProperty('chip8Smoke').isPresent()) vmArg '-Dchip8.smoke=true'
+        }
+    }
+}

@@ -1,0 +1,117 @@
+{
+  "archives": {
+    "winter": {
+      "file": "classic-pack.zip",
+      "url": "https://www.pong-story.com/chip8/chp8_220.zip",
+      "sha256": "cb428453dc102ae2e45486f457d88a46fe1b2ddf8faf4fe7b85684af02b7203f"
+    }
+  },
+  "cartridges": [
+    {
+      "id": "pong1",
+      "selection": 1,
+      "title": "Pong",
+      "size": 246,
+      "sha256": "29950384966d7ecac743fd189ff5123d1617ce379f11b734bbac22667c4aca23",
+      "url": "https://raw.githubusercontent.com/dmatlack/chip8/master/roms/games/Pong%20%281%20player%29.ch8",
+      "profile": "chip8",
+      "keys": {"forward": 1, "backward": 4}
+    },
+    {
+      "id": "pong2",
+      "selection": 2,
+      "title": "Pong 2",
+      "size": 294,
+      "sha256": "e7094eec58521b6084bb9f491e80dee9089ac394ee9ce0662a7bbe7e3f99080f",
+      "archive": "winter",
+      "entry": "CHIP8/GAMES/PONG2",
+      "profile": "chip8",
+      "keys": {"forward": 1, "backward": 4}
+    },
+    {
+      "id": "invaders",
+      "selection": 3,
+      "title": "Space Invaders",
+      "size": 1301,
+      "sha256": "00bb7001de52b562d98357d33375406c6d0308466d7d95c2580537d2451a75cd",
+      "archive": "winter",
+      "entry": "CHIP8/GAMES/INVADERS",
+      "profile": "schip",
+      "keys": {"left": 4, "right": 6, "jump": 5}
+    },
+    {
+      "id": "tetris",
+      "selection": 4,
+      "title": "Tetris",
+      "size": 494,
+      "sha256": "667cb026dee03f59f3a2fd81a2ffeab47da87731883f9601d37ba019976f94dd",
+      "archive": "winter",
+      "entry": "CHIP8/GAMES/TETRIS",
+      "profile": "chip48",
+      "keys": {"left": 5, "right": 6, "backward": 7, "jump": 4}
+    },
+    {
+      "id": "corax",
+      "selection": 5,
+      "title": "Corax+",
+      "size": 761,
+      "sha256": "1c7e14eae14d6d5e1e47693804110354cbc4081defe4e6e5d9167c25ffc7b4b0",
+      "url": "https://raw.githubusercontent.com/Timendus/chip8-test-suite/v4.2/bin/3-corax%2B.ch8",
+      "profile": "chip8"
+    },
+    {
+      "id": "flags",
+      "selection": 6,
+      "title": "Flags",
+      "size": 1041,
+      "sha256": "f00ddadd37bc878473de0c8f16faecf9985dea39036a3a796d551bc9fec47cfa",
+      "url": "https://raw.githubusercontent.com/Timendus/chip8-test-suite/v4.2/bin/4-flags.ch8",
+      "profile": "chip8"
+    },
+    {
+      "id": "keypad",
+      "selection": 7,
+      "title": "Keypad",
+      "size": 913,
+      "sha256": "558902b0e406bb97dc808c16d55abf493706598246e3c77aea9d9401063169c9",
+      "url": "https://raw.githubusercontent.com/Timendus/chip8-test-suite/v4.2/bin/6-keypad.ch8",
+      "profile": "chip8",
+      "keys": {}
+    },
+    {
+      "id": "caveexplorer",
+      "selection": 51,
+      "title": "Cave Explorer",
+      "size": 3299,
+      "sha256": "45e7470121c0700d105e6149b53fecdeb467aebe19a9f39deb74f7b32adadf12",
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/caveexplorer.ch8",
+      "profile": "chip8",
+      "keys": {"forward": 5, "backward": 8, "left": 7, "right": 9, "jump": 6, "sprint": 4},
+      "palette": {"foreground": "#FFCC00", "background": "#996600"}
+    },
+    {
+      "id": "mini-lights-out",
+      "selection": 52,
+      "title": "Mini Lights Out",
+      "size": 563,
+      "sha256": "4a26361e2e0ec7693f8d56b0cbce47f5f39413a5a7e47b2d895cdf4148c04358",
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/mini-lights-out.ch8",
+      "profile": "chip8",
+      "keys": {},
+      "palette": {"foreground": "#FFCC00", "background": "#996600"}
+    },
+    {
+      "id": "dinorun",
+      "selection": 53,
+      "title": "Dino Run",
+      "size": 520,
+      "sha256": "7663be25d36d057c278ea29f614ccf4a931f82cb57ab7cde0d2ac953932e6c9b",
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/dinorun.ch8",
+      "profile": "chip8",
+      "keys": {"jump": 5},
+      "palette": {"foreground": "#004020", "background": "#C7F0D8"},
+      "logicReset": true,
+      "vblank": true
+    }
+  ]
+}

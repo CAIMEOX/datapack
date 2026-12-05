@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "chip8_play",
+  "version": "1.0.0",
+  "name": "CHIP-8 Arcade Playground",
+  "environment": "client",
+  "entrypoints": {"client": ["dev.caimeo.chip8.PlayClient"]},
+  "depends": {"fabricloader": ">=0.19.5", "fabric-api": "*", "minecraft": "26.3", "java": ">=25"}
+}

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+java_bin="${RSA_JAVA:-/opt/homebrew/opt/openjdk@25/bin/java}"
+javac_bin="${RSA_JAVAC:-${java_bin%java}javac}"
+server="${RSA_SERVER_JAR:-$root/../../oria/.lake/minecraft/server-26.3.jar}"
+bundle="$root/../../oria/.lake/minecraft/bundler-26.3"
+expected="$(jq -r .server.sha1 minecraft-26.3.lock.json)"
+main_class=rsalab.integration.Acceptance
+variant=""
+generator=(.lake/build/bin/rsa-lab)
+if [[ -n "${RSA_TEST_NAMESPACE:-}" ]]; then generator+=(--namespace "$RSA_TEST_NAMESPACE"); fi
+for arg in "$@"; do
+  case "$arg" in
+    --cost) main_class=rsalab.integration.Benchmark ;;
+    --realtime) main_class=rsalab.integration.Realtime ;;
+    --stack|stack) variant=stack ;;
+    *) echo "usage: scripts/gametest [--stack] [--cost | --realtime]"; exit 2 ;;
+  esac
+done
+[[ "$(shasum -a 1 "$server" | awk '{print $1}')" == "$expected" ]]
+if [[ ! -f "$bundle/versions/26.3/server-26.3.jar" ]]; then
+  "$java_bin" -DbundlerMainClass= -DbundlerRepoDir="$bundle" -jar "$server"
+fi
+classpath="$bundle/versions/26.3/server-26.3.jar"
+while IFS= read -r jar; do classpath="$classpath:$jar"; done \
+  < <(rg --files --hidden --no-ignore "$bundle/libraries" -g '*.jar')
+if [[ -z "${RSA_PACK:-}" ]]; then lake build rsa-lab; fi
+run="$(mktemp -d "$root/.lake/gametest.XXXXXX")"
+mkdir -p "$run/packs" "$run/classes"
+cp -R integration/driver "$run/packs/driver"
+if [[ -f "${RSA_PACK:-}" && "${RSA_PACK:-}" == *.zip ]]; then
+  cp "$RSA_PACK" "$run/packs/rsa.zip"
+elif [[ -n "${RSA_PACK:-}" ]]; then
+  cp -R "$RSA_PACK" "$run/packs/rsa"
+elif [[ "$variant" == stack ]]; then
+  lake env "${generator[@]}" "$run/packs/rsa" stack
+else
+  lake env "${generator[@]}" "$run/packs/rsa"
+fi
+"$javac_bin" -cp "$classpath" -d "$run/classes" integration/*.java
+echo "RSA GameTest artifacts: $run"
+cd "$run"
+if ! "$java_bin" -cp "$run/classes:$classpath" "$main_class" \
+    --packs "$run/packs" --tests rsa_test:game --report "$run/report.xml" \
+    --universe "$run/universe" --verify false --repeatCount 1 >"$run/server.log" 2>&1; then
+  tail -n 60 "$run/server.log"
+  exit 1
+fi
+if rg -q 'Failed to load function|Command execution stopped due to limit|Serialization errors' "$run/server.log"; then
+  rg 'Failed to load function|Command execution stopped due to limit|Serialization errors' "$run/server.log"
+  exit 1
+fi
+rg 'RSA_|tests passed|TESTS|failed' "$run/server.log" | tail -n 30

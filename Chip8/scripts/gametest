@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+oria="$root/../../oria"
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--stack" ) ]]; then
+  echo "usage: scripts/gametest [--stack]" >&2
+  exit 2
+fi
+java_bin="${CHIP8_JAVA:-${ORIA_JAVA:-java}}"
+if [[ "$java_bin" == java && -x /opt/homebrew/opt/openjdk@25/bin/java ]]; then
+  java_bin=/opt/homebrew/opt/openjdk@25/bin/java
+fi
+javac_bin="${CHIP8_JAVAC:-${java_bin%java}javac}"
+server="${CHIP8_SERVER_JAR:-${ORIA_SERVER_JAR:-$oria/.lake/minecraft/server-26.3.jar}}"
+if ! command -v "$java_bin" >/dev/null || ! command -v "$javac_bin" >/dev/null || [[ ! -f "$server" ]]; then
+  echo "Set CHIP8_JAVA to JDK 25 and CHIP8_SERVER_JAR to the jar in minecraft-26.3.lock.json." >&2
+  exit 2
+fi
+java_bin="$(command -v "$java_bin")"
+expected="$(jq -r .server.sha1 "$root/minecraft-26.3.lock.json")"
+if [[ "$(shasum -a 1 "$server" | awk '{print $1}')" != "$expected" ]]; then
+  echo "Minecraft server does not match the 26.3 lockfile." >&2
+  exit 2
+fi
+
+mkdir -p .lake/minecraft
+bundle="$root/.lake/minecraft/bundler-26.3"
+"$java_bin" -DbundlerMainClass= -DbundlerRepoDir="$bundle" -jar "$server"
+classpath="$bundle/versions/26.3/server-26.3.jar"
+while IFS= read -r jar; do classpath="$classpath:$jar"; done \
+  < <(rg --files --hidden --no-ignore "$bundle/libraries" -g '*.jar')
+
+run="$(mktemp -d "$root/.lake/gametest.XXXXXX")"
+if [[ "${1:-}" == "--stack" ]]; then
+  lake build +Chip8 +Chip8Tests.Pack @oria/oria-export
+  lake env oria-export Chip8 "$run/shipping" --zip --spec Chip8.game --register-budget 6
+  lake env oria-export Chip8Tests.Pack "$run/diagnostic" --spec Chip8Tests.pack --register-budget 6
+  shipping="$run/shipping/Chip8.game.zip"
+  diagnostic="$run/diagnostic/Chip8Tests.pack"
+else
+  scripts/build
+  scripts/build --acceptance
+  shipping="$root/.lake/build/datapack-zips/Chip8/Chip8.game.zip"
+  diagnostic="$root/.lake/build/datapacks/Chip8Tests.Pack/Chip8Tests.pack"
+fi
+mkdir -p "$run/classes"
+"$javac_bin" -cp "$classpath" -d "$run/classes" integration/*.java
+
+run_test() {
+  local name="$1" pack="$2" output="$run/$1"
+  mkdir -p "$output/packs"
+  cp -R "$root/integration/driver" "$output/packs/driver"
+  cp -R "$pack" "$output/packs/"
+  echo "CHIP-8 $name GameTest artifacts at $output"
+  (
+    cd "$output"
+    if ! "$java_bin" -Xmx2G -Dchip8.oracle="$root/integration/traces.json" \
+        -Dchip8.keypadOracle="$root/integration/keypad-frames.json" -cp "$run/classes:$classpath" \
+        chip8.integration.Acceptance --packs "$output/packs" --tests "chip8_test:$name" \
+        --report "$output/report.xml" --universe "$output/universe" --verify false --repeatCount 1 >"$output/server.log" 2>&1; then
+      tail -n 70 "$output/server.log"
+      exit 1
+    fi
+    local errors='Failed to load function|Command execution stopped due to limit|Serialization errors|Failed to load registry|UUID of added entity already exists|duplicate UUID'
+    if rg -i "$errors" "$output/server.log"; then exit 1; fi
+    python3 - "$output/report.xml" <<'REPORT'
+import sys
+from xml.etree import ElementTree
+
+report = ElementTree.parse(sys.argv[1])
+if len(report.findall(".//testcase")) != 1 or any(
+    report.findall(".//" + tag) for tag in ("failure", "error", "skipped")
+):
+    raise SystemExit("Expected one passing CHIP-8 native GameTest")
+REPORT
+    rg 'CHIP8_|required tests passed' "$output/server.log"
+  )
+}
+
+run_test cabinet "$shipping"
+run_test vm "$diagnostic"
