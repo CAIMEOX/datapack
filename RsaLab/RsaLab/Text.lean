@@ -163,12 +163,9 @@ private def mergeLevel : Prog job Unit := do
   let n ← Nbt.length buf Buffers.Nbt.parts
   (Nbt.clear buf Buffers.Nbt.joined).ignore
   -- One trailing group of empty strings pads only the final read.
-  let rec pad (k : Val Int32) : Prog job Unit := do
-    if k >= Big.index (fanout - 1) then return Val.unit
-    Task.checkpoint
-    Nbt.append buf Buffers.Nbt.parts (.literal "")
-    pad (k + 1)
-  pad 0
+  Task.checkpoint
+  let padding ← Nbt.alloc (Array.replicate (fanout - 1) "")
+  Nbt.appendAll buf Buffers.Nbt.parts padding .root
   let rec groups (i : Val Int32) : Prog job Unit := do
     if i >= n then return Val.unit
     Task.checkpoint

@@ -44,15 +44,10 @@ private def validate (job : Val (Nbt.Ref Job)) (n : Val Int32) := show Prog _ In
   return invalid
 
 @[mcfunction]
-private def init (s : Val (Nbt.Ref Arena)) (size : Val Int32) : Prog grade Unit := do
+private def init (s : Val (Nbt.Ref Arena)) (size : Val Int32) :
+    Prog (Grade.suspension.seq IR.Nbt.copyGrade) Unit := do
   (Nbt.clear s Arena.Nbt.cells).ignore
-  let rec loop (i : Val Int32) : Prog grade Unit := do
-    if i >= size then return Val.unit
-    else
-      Task.checkpoint
-      Nbt.append s Arena.Nbt.cells (.literal ({} : Cell))
-      loop (i + 1)
-  loop 0
+  Nbt.appendReplicate s Arena.Nbt.cells size ({} : Cell)
   (Nbt.set s ((cell 1).then Cell.Nbt.cost) (.i32 0)).ignore
 
 @[mcfunction]

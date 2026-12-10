@@ -158,7 +158,19 @@ The native comparison used the same 69-word Latin sample, 128 registers and 12,0
 
 The last step spends commands to return unused fuel on shorter paths. In the 114 px run, one loop in `Plain.tokenize` took the short exit 445 times in 446 admissions. Each short exit returned 154 of the 161 units charged on entry, including the cost of issuing the credit in the seven units retained. The total number of task callbacks fell from 81 to 53 at 114 px and from 130 to 95 at 75 px.
 
-The complete published documents matched the baseline byte for byte at both widths, with hyphenation disabled at 114 px, and for the fixed template. Separate runs reproduced all four results at the reported minimum callback budget of 488 and with six registers. A quota trace checked the net fuel charge against actual consumption for each of 46,777 admitted regions across the four standard runs.
+The next comparison starts from the branch-credit build. Each middle row enables just one change. The last row combines all three. Arena counts are the maximum numbers of objects retained at a callback boundary.
+
+| Change | 114 px quota | 114 px ticks | 114 px arena | 75 px quota | 75 px ticks | 75 px arena |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Branch-credit baseline | 453,096 | 55 | 451 | 848,499 | 97 | 467 |
+| Inline small synchronous leaves | 439,322 | 53 | 451 | 796,317 | 91 | 467 |
+| Append DP cells in batches of 32 | 444,131 | 54 | 452 | 830,648 | 95 | 471 |
+| Consume short-lived snapshots directly | 439,695 | 52 | 6 | 835,150 | 94 | 22 |
+| Combined | 416,736 | 49 | 7 | 764,611 | 86 | 24 |
+
+The combined build emits 1,219 functions and 9,855 command lines. Inlining reduces the largest work region from 378 to 332 units, lowering the minimum callback budget from 488 to 442. The glyph matcher consumes its copied NBT filter directly from the draft. Snapshots that survive a suspension retain their original contents in the task arena.
+
+The complete published documents matched the baseline byte for byte at both widths, with hyphenation disabled at 114 px, and for the fixed template. Separate runs reproduced all four results at the minimum callback budget of 442 and with six registers. A quota trace checked all 42,568 admitted regions across 167 callbacks in the four standard runs. Disabling the tracer reproduced the same command totals.
 
 The graphical check measures visible advances with trailing frame glyphs excluded. Under the normal body-font profile, all 20 nonfinal rows reach 114 px. At 75 px, 23 of 31 reach the edge and the other eight leave 1–13 px. The 41 px final row retains its natural spacing in both layouts. The 114 px book has two pages. [114 px wall](docs/lorem-114.png) · [75 px wall](docs/lorem-75.png) · [Final wall page](docs/lorem-last.png) · [Signed book](docs/lorem-book.png)
 
