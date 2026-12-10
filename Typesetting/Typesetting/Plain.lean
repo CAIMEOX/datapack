@@ -1,0 +1,283 @@
+module
+
+public import Typesetting.Hyphenation
+public meta import Typesetting.Model
+public import Typesetting.FontMetrics
+meta import Oria
+meta import Oria.Datapack
+meta import Typesetting.Hyphenation
+meta import Typesetting.FontMetrics
+
+namespace Typesetting.Plain
+
+open Oria Oria.Std Oria.Std.Command.Arg
+
+/-- Plain map-author input. The initial draft is a complete 69-word paragraph. -/
+@[expose] public def text : Nbt.Global String :=
+  Nbt.Global.init "layout" (.key "text") (include_str ".." / "assets" / "lorem.txt").trimAscii.toString
+
+/-- Last plain source selected at the press. Each element is a separate book page. -/
+@[expose] public def pages : Nbt.Global (Array String) :=
+  Nbt.Global.init "layout" (.key "draftPages") #[(include_str ".." / "assets" / "lorem.txt").trimAscii.toString]
+
+private structure Needle where
+  ch : String := ""
+  deriving Nbt.Repr
+private structure Glyph where
+  ch : String
+  info : Int32
+  deriving Nbt.Repr
+private structure Members where
+  letters : Array String := #[""]
+  deriving Nbt.Repr
+private structure Group where
+  letters : Array String
+  info : Int32
+  deriving Nbt.Repr
+
+private def han (c : Char) : Bool :=
+  (c.toNat >= 0x3400 && c.toNat < 0x4dc0) || (c.toNat >= 0x4e00 && c.toNat < 0xa000)
+
+-- Word, ideograph, East Asian opener/closer, Western opener/closer,
+-- horizontal space, LF, CR, discretionary hyphen, printed hyphen.
+private def category (c : Char) : Nat :=
+  if c == '\n' then 7 else if c == '\r' then 8
+  else if " \t　".contains c then 6 else if c.toNat == 0xad then 9
+  else if han c then 1 else if "（《「『【〈〔［｛".contains c then 2
+  else if "，。！？、：；）》」』】〉〕］｝".contains c then 3
+  else if "([{“‘«".contains c then 4 else if ".,!?:;)]}”’»…".contains c then 5
+  else if "-‐".contains c then 10 else 0
+
+private def alphabet (c : Char) : Nat :=
+  let a := c.toLower.toNat
+  if a >= 97 && a <= 122 then a - 96
+  else if "æÆ".contains c then 27 else if "œŒ".contains c then 28 else 0
+
+-- The native NBT matcher returns a scalar. Pack the class, pattern alphabet index
+-- and both measured half-pixel advances into that one lookup.
+private def pack (kind letter n u : Nat) : Int32 :=
+  Int32.ofNat (((kind * 32 + letter) * 64 + n) * 64 + u)
+
+private def glyphs : Nbt.Global (Array Glyph) :=
+  let chars := FontMetrics.repertoire.toList ++ ['\t', '\n', '\r', Char.ofNat 0xad, '　']
+  Nbt.Global.init "glyphs" (.key "fast") <| chars.toArray.map fun ch =>
+    let (n, _, u, _) := (FontMetrics.glyph ch).getD (0, 0, 0, 0)
+    {ch := String.singleton ch, info := pack (category ch) (alphabet ch) n u}
+
+private def hanGroups : Nbt.Global (Array Group) :=
+  let block (low length : Nat) := (Array.range length).map fun i => String.singleton (Char.ofNat (low+i))
+  Nbt.Global.init "han" (.key "groups") #[{
+    letters := block 0x3400 (0x4dc0-0x3400) ++ block 0x4e00 (0xa000-0x4e00)
+    info := pack 1 0 18 18 }]
+
+private structure Scratch where
+  page : String := ""
+  needle : Needle := {}
+  member : Members := {}
+  kinds : Array Int32 := #[]
+  normal : Array Int32 := #[0]
+  uniform : Array Int32 := #[0]
+  ink : Int32 := 0
+  deriving Nbt.Repr
+
+private def memChar := Scratch.Nbt.member.then (Members.Nbt.letters.at (I32.lit 0))
+private def chField : Nbt.Access (Val Int32) Scratch String := Scratch.Nbt.needle.then Needle.Nbt.ch
+
+@[mcfunction]
+private def lookup (s : Val (Nbt.Ref Scratch)) (i : Val Int32) := show Prog _ Int32 from do
+  (Nbt.sliceString s chField s Scratch.Nbt.page (.between i (i + 1))).ignore
+  let needle ← Nbt.snapshot s Scratch.Nbt.needle
+  let exact ← (Nbt.getAt glyphs Nbt.Access.root
+    ⟨.matching (.dynamic (Nbt.asData needle)), [.key ⟨"info"⟩]⟩).getD (I32.lit (-1))
+  if exact >= 0 then return exact
+  (Nbt.copy s memChar s chField).ignore
+  let one ← Nbt.snapshot s Scratch.Nbt.member
+  (Nbt.getAt hanGroups Nbt.Access.root
+    ⟨.matching (.dynamic (Nbt.asData one)), [.key ⟨"info"⟩]⟩).getD (I32.lit (-1))
+
+private def failAt (job : Val (Nbt.Ref Job)) (reason atPos : Val Int32) := show Prog _ Bool from do
+  (Nbt.set job Job.Nbt.problem (.i32 reason)).ignore
+  (Nbt.set job Job.Nbt.failedAt (.i32 atPos)).ignore
+  return Oria.Bool.lit false
+
+@[mcfunction]
+private def measure (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
+    (map : Val (Nbt.Ref Hyphenation.Breaks)) (length offset : Val Int32) : Prog grade Bool := do
+  let rec scan (i normal uniform : Val Int32) : Prog grade Bool := do
+    if i >= length then return Oria.Bool.lit true
+    else
+      Task.checkpoint
+      let code ← lookup.call s i
+      if code < 0 then return ← failAt job 1 (offset + i)
+      let forced ← code % 64
+      let info ← code / 64
+      let width ← info % 64
+      let flags ← info / 64
+      let letter ← flags % 32
+      let kind ← flags / 32
+      Nbt.append s Scratch.Nbt.normal (.i32 (normal + width))
+      Nbt.append s Scratch.Nbt.uniform (.i32 (uniform + forced))
+      Nbt.append s Scratch.Nbt.kinds (.i32 kind)
+      Nbt.append map Hyphenation.Breaks.Nbt.letters (.i32 letter)
+      Nbt.append map Hyphenation.Breaks.Nbt.weights (.i32 0)
+      scan (i + 1) (normal + width) (uniform + forced)
+  scan 0 0 0
+
+private def hyphen : Box :=
+  let w := (FontMetrics.glyph '-').get (by decide)
+  {spans := #[{}], penalty := 50, flagged := 1, suffix := #[{text := "-"}],
+    suffixNormal2 := Int32.ofNat w.1, suffixUniform2 := Int32.ofNat w.2.2.1}
+
+-- before: 0 = joined, 1 = interword glue, 2 = East Asian joint.
+-- ending: 1 = discretionary, 2 = an already printed hyphen.
+@[mcfunction]
+private def emitBox (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
+    (first stop before ending offset : Val Int32) : Prog IR.Nbt.copyGrade Bool := do
+  let index ← Nbt.length job Job.Nbt.boxes
+  if index >= I32.lit (Int32.ofNat maxBoxes) then return ← failAt job 2 (offset + first)
+  if ending == 1 then Nbt.append job Job.Nbt.boxes (.literal hyphen)
+  else Nbt.append job Job.Nbt.boxes (.literal {spans := #[{}]})
+  let b := Job.Nbt.boxes.at index
+  let n ← s.normal[stop]
+  let n0 ← s.normal[first]
+  let u ← s.uniform[stop]
+  let u0 ← s.uniform[first]
+  (Nbt.set job (b.then Box.Nbt.normal2) (.i32 (n-n0))).ignore
+  (Nbt.set job (b.then Box.Nbt.uniform2) (.i32 (u-u0))).ignore
+  (Nbt.sliceString job ((b.then (Box.Nbt.spans.at 0)).then Span.Nbt.text)
+    s Scratch.Nbt.page (.between first stop)).ignore
+  if before == 1 then
+    (Nbt.set job (b.then Box.Nbt.gap) (.i32 4)).ignore
+    (Nbt.set job (b.then Box.Nbt.stretch) (.i32 5)).ignore
+    (Nbt.set job (b.then Box.Nbt.shrink) (.i32 2)).ignore
+  else if before == 2 then (Nbt.set job (b.then Box.Nbt.stretch) (.i32 1)).ignore
+  if ending == 2 then
+    (Nbt.set job (b.then Box.Nbt.penalty) (.i32 25)).ignore
+    (Nbt.set job (b.then Box.Nbt.flagged) (.i32 1)).ignore
+  (Nbt.set s Scratch.Nbt.ink (.i32 1)).ignore
+  return Oria.Bool.lit true
+
+@[mcfunction]
+private def endParagraph (job : Val (Nbt.Ref Job)) (offset : Val Int32) : Prog IR.Nbt.copyGrade Bool := do
+  let n ← Nbt.length job Job.Nbt.boxes
+  let previous ← (do
+    if n == 0 then return (1 : Val Int32) else Nbt.readI32 job ((Job.Nbt.boxes.at (n-1)).then Box.Nbt.paragraphEnd)
+    : Prog IR.Nbt.readGrade Int32)
+  if previous != 0 then
+    if n >= I32.lit (Int32.ofNat maxBoxes) then return ← failAt job 2 offset
+    Nbt.append job Job.Nbt.boxes (.literal {spans := #[{}], paragraphEnd := 1, penalty := -10000})
+  else
+    let b := Job.Nbt.boxes.at (n-1)
+    (Nbt.set job (b.then Box.Nbt.paragraphEnd) (.i32 1)).ignore
+    (Nbt.set job (b.then Box.Nbt.penalty) (.i32 (-10000))).ignore
+  return Oria.Bool.lit true
+
+@[mcfunction]
+private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
+    (map : Val (Nbt.Ref Hyphenation.Breaks)) (n offset initialGlue : Val Int32) : Prog grade Bool := do
+  let rec scan (i start before prior : Val Int32) : Prog grade Bool := do
+    if i >= n then
+      if start < 0 then return Oria.Bool.lit true
+      else emitBox.call job s start n before 0 offset
+    else
+      Task.checkpoint
+      let kind ← s.kinds[i]
+      if kind == 6 || kind == 7 || kind == 8 then
+        if start >= 0 then
+          let ok ← emitBox.call job s start i before 0 offset
+          if !ok then return Oria.Bool.lit false
+        if kind == 7 || kind == 8 then
+          if !(kind == 7 && prior == 8) then
+            let ok ← endParagraph.call job (offset+i)
+            if !ok then return Oria.Bool.lit false
+          scan (i+1) (-1) 0 kind
+        else if start >= 0 then scan (i+1) (-1) 1 kind
+        else scan (i+1) (-1) before kind
+      else if kind == 9 then
+        if start < 0 then scan (i+1) (-1) before kind
+        else
+          let suffix ← (do
+            if i+1 < n then
+              let next ← s.kinds[i+1]
+              if next < 6 then return (1 : Val Int32) else return 0
+            else return 0 : Prog IR.Nbt.readGrade Int32)
+          let ok ← emitBox.call job s start i before suffix offset
+          if !ok then return Oria.Bool.lit false
+          scan (i+1) (-1) 0 kind
+      else if start < 0 then scan (i+1) i before kind
+      else
+        let weight ← map.weights[i]
+        let odd ← weight % 2
+        let east := (prior >= 1 && prior <= 3) || (kind >= 1 && kind <= 3)
+        let joint := east && prior != 2 && prior != 4 && kind != 3 && kind != 5
+        if odd != 0 || joint || prior == 10 then
+          let ending ← (do
+            if prior == 10 then return (2 : Val Int32)
+            else if odd != 0 then return (1 : Val Int32) else return 0 : Prog .pure Int32)
+          let ok ← emitBox.call job s start i before ending offset
+          if !ok then return Oria.Bool.lit false
+          let glue ← (do if joint then return (2 : Val Int32) else return 0 : Prog .pure Int32)
+          scan (i+1) i glue kind
+        else scan (i+1) start before kind
+  scan 0 (-1) initialGlue 0
+
+-- A writable book's physical page can end in the middle of a paragraph. Join
+-- pages at a word space or a CJK joint, respecting punctuation on either side.
+@[mcfunction]
+private def pageGlue (job : Val (Nbt.Ref Job)) (prior first : Val Int32) : Prog IR.Nbt.copyGrade Int32 := do
+  let count ← Nbt.length job Job.Nbt.boxes
+  if count == 0 || prior < 0 || first < 0 || prior == 7 || prior == 8 || first == 7 || first == 8 then
+    return 0
+  let last := Job.Nbt.boxes.at (count-1)
+  let hard ← Nbt.readI32 job (last.then Box.Nbt.paragraphEnd)
+  if hard != 0 then return 0
+  if prior == 6 || first == 6 then return 1
+  if prior == 2 || prior == 4 || first == 3 || first == 5 then
+    (Nbt.set job (last.then Box.Nbt.penalty) (.i32 10000)).ignore
+    return 0
+  if (prior >= 1 && prior <= 3) || (first >= 1 && first <= 3) then return 2
+  return 1
+
+/-- Turn the frozen string pages into boxes on the game server. All user text is copied by
+native substring operations. The font matcher takes a native compound snapshot, as in RsaLab. -/
+@[mcfunction]
+public def prepare (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
+  (Nbt.clear job Job.Nbt.boxes).ignore
+  let count ← Nbt.length job Job.Nbt.sourcePages
+  let language ← job.hyphenation
+  let rec page (i offset ink prior : Val Int32) : Prog grade Bool := do
+    if i >= count then
+      if ink == 0 then failAt job 3 0 else return Oria.Bool.lit true
+    else
+      Task.checkpoint
+      let s ← Nbt.alloc ({} : Scratch)
+      let breaks ← Nbt.alloc ({} : Hyphenation.Breaks)
+      let source := Job.Nbt.sourcePages.at i
+      (Nbt.sliceString s Scratch.Nbt.page job source .all).ignore
+      let changed ← (Nbt.copy job source s Scratch.Nbt.page).isSuccess
+      if changed then return ← failAt job 3 offset
+      let n ← Nbt.stringLength s Scratch.Nbt.page
+      if n > 4096 - offset then return ← failAt job 4 4096
+      let ok ← measure.call job s breaks n offset
+      if !ok then return Oria.Bool.lit false
+      Hyphenation.mark.call breaks language
+      let first ← (do
+        if n > 0 then Nbt.readI32 s (Scratch.Nbt.kinds.at 0) else return (-1 : Val Int32) : Prog IR.Nbt.readGrade Int32)
+      let initialGlue ← (do
+        if i == 0 then return (0 : Val Int32) else pageGlue.call job prior first : Prog IR.Nbt.copyGrade Int32)
+      let donePage ← tokenize.call job s breaks n offset initialGlue
+      if !donePage then return Oria.Bool.lit false
+      let seen ← s.ink
+      let tail ← (do
+        if n > 0 then Nbt.readI32 s (Scratch.Nbt.kinds.at (n-1)) else return prior : Prog IR.Nbt.readGrade Int32)
+      page (i+1) (offset+n+1) (ink+seen) tail
+  page 0 0 0 (-1)
+
+public def register : Datapack.Builder Unit := do
+  Datapack.global text
+  Datapack.global pages
+  Datapack.global glyphs
+  Datapack.global hanGroups
+  Hyphenation.register
+
+end Typesetting.Plain

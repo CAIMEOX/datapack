@@ -1,0 +1,171 @@
+# Village Press
+
+Village Press is a Knuth–Plass paragraph compositor running inside a Minecraft Java 26.3 datapack. Right-click the press, change a column width or a torch count, and the server computes new breakpoints and word spaces. The same compositor prints a wall panel, a signed book, a dialog, a standing sign or a hanging sign.
+
+![Mixed-font route instructions typeset on the Village Press in Minecraft](docs/wall.png)
+
+## Play
+
+Start the shared launcher from the `examples` directory.
+
+~~~sh
+python3 play.py Typesetting
+~~~
+
+The launcher builds the Oria pack and enables the spacing resource pack in a fresh world. Stand on level ground in the Overworld with a clear five-block-wide, four-block-high space three blocks to the north. Enter `/trigger type.action set 1`, face north, and right-click the lectern-shaped control. Operators can also use `/function typesetting:press`. There is one shared press per installed pack.
+
+The menu lets you try the same typesetting job on different surfaces.
+
+1. Select **英文指引** and **书宽 114 px**, then **公告墙**. The English guide takes four lines. Enter `/trigger type.width set 90` to see the breaks move.
+2. Select **中英交接簿** and **兼容两种字体**. Enter `/trigger type.count set 128`. The server inserts the new digits into the protected item name and measures them before laying out the paragraph. **三行缩进** shortens the first three lines on the wall by 32 px.
+3. Select **印成书** to receive a signed book, or **对话框** for a justified paragraph with a common left edge. **路牌短稿** lets you compare **普通牌** with **悬挂牌**. **英文断词** adds an authored break between `be` and `fore` with a conditional hyphen.
+4. Select **输入纯文本 → 试排 Lorem ipsum** to print the full 69-word sample. Compare **书宽 114 px** and **窄栏 75 px**. Use **公告上一页** and **公告下一页** to read the rest of the wall. The press menu shows the current page and total.
+
+### Paste your own text
+
+Any player can select **输入纯文本 → 领取书与笔**, paste text into the writable book, and choose **完成**. For long paragraphs, continue on the next book page at a word or Han-character boundary. The press joins the pages and reflows the whole paragraph. Enter a newline to start a new paragraph. Keep the book in your main hand and select **排印手稿**. For a specific hyphenation language, open **输入纯文本**, select **美式英语**, **拉丁语** or **只按词分行**, then click **排印手稿** in that form. The press keeps the original book in your hand.
+
+Operators can paste directly into the multiline field, select a language, and click **提交正文（管理员）**. This button uses the player's vanilla `data modify storage` permission. The writable-book and sample buttons work through ordinary player triggers. Changing the width, font profile, or output after submission reuses the selected manuscript. Near the press, `/trigger type.action set 70` opens the editor directly. [Plain text form](docs/plain-editor.png)
+
+The panel faces south. Right-click again for another selection, or use `/trigger type.action set 2` nearby. The controls open within six blocks of the station. An operator near the installation can use `/function typesetting:remove` to remove the station. [Press controls](docs/menu.png) · [Mixed-font dialog](docs/dialog.png)
+
+### Install in an existing world
+
+The build uses the pinned Lean toolchain, Python 3 and the sibling `oria` and `OriaJson` checkouts.
+
+~~~sh
+cd Typesetting
+lake build +Typesetting:datapackZip resourcePackZip
+~~~
+
+Put `.lake/build/datapack-zips/Typesetting/Typesetting.game.zip` into the world's `datapacks/` and run `/reload`. Enable `.lake/build/resourcepacks/Typesetting.spaces.zip` in each viewing client's resource packs. The targets are data pack 121.0 and resource pack 97.1. Install both ZIPs together when upgrading and request a fresh print. The resource pack supplies word and line-end spacing glyphs and a named font that references Minecraft's own bitmap and Unifont assets.
+
+## Layout and output
+
+| Output | Inner measure and placement |
+|---|---|
+| Wall | Configurable 1–256 px, eight rows per panel page. The first 0–8 rows can have a reduced measure and a left inset. Page turns reuse the display and the last wall edition, including after a separate book or dialog print. |
+| Signed book | 114 px. Up to 14 rows per page. The submitting player receives the complete paragraph. |
+| Dialog | 1–256 px of paragraph text. Full-width line frames share a left edge inside the centered widget. The emitted `plain_message.width` adds the widget's 8 px of padding. |
+| Standing sign | 90 px, four centered front slots. |
+| Hanging sign | 60 px, four centered front slots. |
+
+Long sign copy uses the first three lines and a fourth-line `See book` cue. Choose **印成书** for the full text. Both sign types retain natural word spaces and use the sign's native centering. A 4 px word gap uses ordinary U+0020. Adjusted word gaps keep a U+0020 break opportunity and encode their exact advance with the spacing font. An inset or a stretchable CJK joint uses only the required invisible advance. Justified layouts distribute the signed integer adjustment across a line's internal glue by its declared stretch or shrink. Rounding cumulative shares makes the individual spaces add up to the selected total.
+
+The **默认字体** profile measures default runs with the vanilla bitmap/Unifont fallback and emits them in `typesetting:normal`. **统一字体** measures and renders those runs with `minecraft:uniform`. Both keep explicit font overrides inside a box or a discretionary suffix. In **兼容两种字体**, default runs follow the viewer's setting. Each candidate must fit under both measurements, and both clients keep the same chosen words on each line. The wall, book and dialog adjust the visible spaces separately for each font setting. The measurements cover vanilla Java 26.3 with Japanese glyph variants disabled. A resource pack that changes body glyph advances needs corresponding measurements. [Measured glyphs](Typesetting/FontMetrics.lean) · [Spacing font](resourcepack/assets/typesetting/font/gap.json)
+
+### How dialog lines meet the margins
+
+A single native `plain_message` carries explicit newlines between the chosen rows. For each font setting, the compositor measures the chosen boxes, the integer-adjusted word spaces and any hyphen actually printed. If their total advance is `S` and the inner measure is `W`, the final invisible span advances by `W − S`. The widget measures exactly `W` and places each row at its inner left edge. The final line keeps its natural spacing when it fits. A line that exhausts its elastic glue can leave space on the right. At 114 px the English example's visible advances are **114, 114, 114 and 92 px**. The final 22 px are invisible. [Native dialog](docs/english-dialog.png)
+
+The trailing span uses `typesetting:line_end`. Its two banks encode advances in half-pixel units. The client's font setting activates one bank and gives the other zero advance. The same mechanism allows a word space to contract on one client and expand on another when they share a set of breaks. In a 26.3 native widget, rewinding by `−S` and advancing by `W` produced the same origin as the direct residual for rows that already fit. Reaching exactly `W` still lets the text splitter consider later glyphs and revisit earlier word spaces, so the compositor emits a newline at every chosen internal break. [Spacing providers](resourcepack/assets/typesetting/font/profile_space.json) · [Mojang's space glyph format](https://www.minecraft.net/en-us/article/minecraft-snapshot-22w11a)
+
+## Use from another datapack
+
+The editable settings are in `storage typesetting:layout input`. Set the fields you need and run `/function typesetting:apply`. The shorter entries `typesetting:wall`, `:book`, `:dialog`, `:sign` and `:hanging` select their output and submit. Run personal outputs as the player who should receive them. Wall and sign delivery uses the installed, loaded press.
+
+| Input field | Values |
+|---|---|
+| `manuscript` | 0 English, 1 mixed dispatch, 2 short sign, 3 discretionary English, 4 custom measured boxes, 5 captured plain text |
+| `hyphenation` | Plain text only. 0 disables automatic word-internal hyphens, 1 uses American English (default), 2 uses Latin. |
+| `quantity` | 1–999. Used in the mixed dispatch. |
+| `profile` | 0 normal, 1 Force Uniform, 2 compatible |
+| `width` | Inner width for the wall or dialog, initially 114 |
+| `inset`, `insetLines` | Wall-only inset in whole pixels, smaller than the measure, and the number of initial rows affected |
+| `target` | 0 wall, 1 book, 2 dialog, 3 standing sign, 4 hanging sign |
+
+### Supply your own paragraph
+
+Write a string to `storage typesetting:layout text`, then submit it. The initial output is the wall. The same entry uses the currently selected output, width and font profile.
+
+~~~mcfunction
+data modify storage typesetting:layout text set value "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
+function typesetting:text
+~~~
+
+Use `function typesetting:from_book` as a player to submit their main-hand writable book. For either entry, the server measures and segments the original strings when the job runs. Horizontal whitespace collapses to a word gap. Newlines and interior blank lines survive reflow across input pages. Han characters permit breaks without inserted word spaces. Opening and closing Chinese punctuation stay with the adjacent text. TeX hyphenation patterns supply discretionary breaks in alphabetic runs. A soft hyphen (U+00AD) also marks a discretionary break. A hyphen suffix appears only if the solver chooses that break. [Tokenizer](Typesetting/Plain.lean) · [Pattern sources and notices](assets/hyphenation)
+
+Plain input covers printable ASCII, Latin-1 letters, selected additional Latin letters and punctuation, and Han U+3400–4DBF and U+4E00–9FFF. The source limit is 4,096 UTF-16 units including separators between book pages. A job admits up to 256 boxes including discretionary fragments. On a rejected plain draft, `control.problem` distinguishes an unsupported glyph (1), excess boxes (2), missing or empty text (3), and excess source length (4). `control.failedAt` gives the zero-based UTF-16 offset for tokenizer errors. A word with no legal break that fits the measure can still fail in the solver, which reports a box index.
+
+### Supply measured and styled runs
+
+For custom fonts, indivisible phrases or individually styled runs, write 1–256 measured boxes into `storage typesetting:layout custom` and run `/function typesetting:custom`. For example, these three commands show a dialog. `North Gate` is one unbreakable box containing two fonts. The full line measures 69 px normally and 60 px under Force Uniform.
+
+~~~mcfunction
+data modify storage typesetting:layout custom set value [{spans:[{text:"North "},{text:"Gate",font:"minecraft:uniform"}],normal2:94,uniform2:76},{spans:[{text:"矿道"}],normal2:36,uniform2:36,gap:4,stretch:3,shrink:2}]
+data modify storage typesetting:layout input merge value {target:2,width:75,profile:2}
+function typesetting:custom
+~~~
+
+Each box supplies a nonempty `spans` list of single-line literal components plus `normal2` and `uniform2`, the **total advances in half pixels**, in the corresponding font setting. Measure across style runs before rounding. Normal and forced measurements of the same glyph can differ in either direction. Every run has a string `text` field. Optional `font` is a Minecraft font ID and `bold` is a boolean. Nested `extra` children and embedded line feeds are rejected at the input boundary. Use additional runs for styling and forced breaks for new lines. The caller supplies measurements for its chosen fonts and literal content.
+
+The remaining fields have empty or zero defaults.
+
+- `gap`, `stretch`, `shrink` describe glue **before** the box in whole pixels. This glue is dropped at the beginning of a line. Natural width and stretch are 0–32, and shrink is 0 through the natural gap.
+- `penalty` applies **after** the box. Finite penalties range from −1,000 to 1,000. A positive value discourages a break and a negative value encourages one. −10,000 forces a break and 10,000 forbids it. Paragraph end always terminates the paragraph.
+- `suffix`, `suffixNormal2`, `suffixUniform2` add measured material only on a chosen internal break. For a discretionary hyphen, give the first part a hyphen suffix and `flagged:1`, and give the second part zero inter-part glue. A nonempty suffix needs both measured advances. An empty suffix has zero advance in both profiles. Each box or suffix advance is bounded to 0–512 half pixels.
+
+Submission snapshots the source. Later edits to `text`, the held book or `custom` do not modify a job already in flight. The latest submission owns the shared press. A superseded task checks its revision before publishing. In `storage typesetting:layout control`, `status` is 0 before submission, 1 while computing, 2 for a valid layout, 3 for a rejected draft, and 4 when the output could not be delivered. `delivered` is the revision last successfully given, shown or written. An invalid draft or an obstructed sign leaves that receipt intact. Remove the obstruction and submit the print again. A loaded station with the requested content already in place can acknowledge an identical reprint. An installed station that is temporarily unloaded waits for its chunks. `published` retains the last successful job, including its revision, original plain `sourcePages`, measured boxes, half-open line ranges and native styled rows. The wall and dialog use trailing `typesetting:line_end` spans to anchor each row. In compatible mode, `lines[].delta` records the adjustment used by the breakpoint search for the wider measured candidate. Visible word spacing is set per font profile. Native delivery occurs on a subsequent tick. A reload resubmits an outstanding snapshot.
+
+## How the datapack computes the result
+
+The dynamic-programming table is indexed by the next box, the line-width phase and the previous line's fitness class. The previous breakpoint determines whether it was flagged. From each reachable state, a scan accumulates both font measures and the available stretch and shrink. Legal edges compete by cumulative demerits. Backtracking yields the chosen lines.
+
+The integer cost uses cubic badness, a line penalty, signed breakpoint demerits, and penalties for a large change of fitness or successive flagged breaks. The first justified pass stays inside the declared glue bounds. If no complete path exists, a second pass consumes the available stretch and scores the remaining right margin. A normal word gap in plain text is 4 px, with up to 5 px of stretch or 2 px of shrink. Paragraph-ending lines retain their natural spacing when they fit. Signs use two virtual margins totalling 24 px of stretch, fix the internal glue, and score the final line as well. Ratios and costs are bounded for Minecraft's signed 32-bit scores. [Knuth and Plass, *Breaking paragraphs into lines*](https://doi.org/10.1002/spe.4380111102) · [Runtime solver](Typesetting/Solver.lean) · [Input and output representation](Typesetting/Model.lean)
+
+Oria checkpoints split tokenization, language-pattern matching, table search, backtracking and text assembly across ticks. Every job has a private NBT arena. A synchronous revision check publishes the finished result, and a player ticket routes personal output. Lake compiles the existing hyph-utf8 dictionaries to indexed tables since Minecraft commands have no TeX runtime. The generated functions match those tables against each submission on the server. [Submission and publication](Typesetting/Workflow.lean) · [Pattern matcher](Typesetting/Hyphenation.lean) · [Native renderers](Typesetting/Render.lean)
+
+## Revision verification
+
+Run `lake build TypesettingTests.Revision` to check the proof against
+`Typesetting.game`. The invariant requires a decodable control document and, when
+status is 2, the same revision in the published document. The first-load control
+initializer establishes it. The verifier generates sixteen source obligations for
+the shipping registrations, retaining both load hooks.
+
+Five destination entries share the contract of `Press.output` for targets 0–4.
+The proof for `Workflow.work` tracks its captured ticket through the solver and
+opens the publication guard on the live control document. The actual finish recipe
+is synchronous. A pending match admits the result update, a pending mismatch
+requeues, and an inactive request leaves the state alone. The proof of the ready
+write uses disjoint storage paths to retain the revision in the published copy.
+The arena snapshot, solver, native scheduling, result copy and diagnostic operations
+have explicit contracts. The two load hooks, tick hook and seven other public
+entries remain the complementary obligations of the pack-level theorem.
+
+Ticket equality identifies a submission generation when fewer than 2,147,483,647
+submissions separate capture from publication. The proof relates that arithmetic
+to the allocator used in `Workflow.submit` and exhibits two distinct generations
+with the same word at exactly one full cycle. The allowed lifetime of an outstanding
+job is an environment condition. [Checked revision rules](TypesettingTests/Revision.lean)
+
+## Verification
+
+~~~sh
+scripts/gametest
+~~~
+
+This checks the locked Java 26.3 server, builds the shipping pack and solver fixtures, and runs both GameTests. It needs JDK 25 and the pinned server jar, normally cached by the adjacent Oria checkout. Set `TYPESETTING_SERVER_JAR` to supply it. `scripts/gametest --solver` runs just the optimality, penalties, shape, font and fallback fixtures. The production test exercises real player triggers, the five publication paths, supersession, malformed input, a blocked sign, an identical reprint and recovery.
+
+The native comparison used the same 69-word Latin sample, 128 registers and 12,000 command-cost units per slice on Java 26.3. Each row includes the preceding optimizations. Wall ticks run from submission through delivery in the press GameTest. Quota counts the server's command units for task resume callbacks only.
+
+| Backend | Functions | Command lines | 114 px quota | 114 px ticks | 75 px quota | 75 px ticks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 1,470 | 11,832 | 464,433 | 83 | 871,080 | 132 |
+| NBT address reuse | 1,470 | 11,511 | 445,461 | 79 | 835,833 | 126 |
+| Reachability pruning | 1,200 | 9,768 | 445,461 | 79 | 835,833 | 126 |
+| Branch fuel credits | 1,200 | 9,923 | 453,096 | 55 | 848,499 | 97 |
+
+The last step spends commands to return unused fuel on shorter paths. In the 114 px run, one loop in `Plain.tokenize` took the short exit 445 times in 446 admissions. Each short exit returned 154 of the 161 units charged on entry, including the cost of issuing the credit in the seven units retained. The total number of task callbacks fell from 81 to 53 at 114 px and from 130 to 95 at 75 px.
+
+The complete published documents matched the baseline byte for byte at both widths, with hyphenation disabled at 114 px, and for the fixed template. Separate runs reproduced all four results at the reported minimum callback budget of 488 and with six registers. A quota trace checked the net fuel charge against actual consumption for each of 46,777 admitted regions across the four standard runs.
+
+The graphical check measures visible advances with trailing frame glyphs excluded. Under the normal body-font profile, all 20 nonfinal rows reach 114 px. At 75 px, 23 of 31 reach the edge and the other eight leave 1–13 px. The 41 px final row retains its natural spacing in both layouts. The 114 px book has two pages. [114 px wall](docs/lorem-114.png) · [75 px wall](docs/lorem-75.png) · [Final wall page](docs/lorem-last.png) · [Signed book](docs/lorem-book.png)
+
+Run the shared launcher once to populate its Loom cache. The client check then saves a receipt and screenshots in a new directory.
+
+~~~sh
+python3 scripts/client_proof.py .lake/build/datapack-zips/Typesetting/Typesetting.game.zip .lake/visual-check
+~~~
+
+The client installs the built resource ZIP, interacts with the press, opens its controls, clicks the book action and checks the signed book's pages. It compares the real dialog widget's drawn text and pixel widths with the published plan for all three font profiles under both client settings. The `font-cases.json` receipt records visible advance, total frame advance and the actual left coordinate. The fixtures include a natural final line, exact fit, discretionary hyphen, fractional CJK bold advance, opposite stretch and shrink in the two font settings, and a blank line at the maximum measure. Use `--resource-pack PATH` to exercise a particular matching archive. To extend the checked-in font table, edit `scripts/font_corpus.txt` and run `scripts/font_metrics.py` with the pinned client JAR, asset index and asset object directory. Run `python3 scripts/font_metrics.py --help` for its optional measurement audit. Only regeneration requires Pillow.

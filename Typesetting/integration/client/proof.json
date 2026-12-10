@@ -1,0 +1,21 @@
+{
+  "setup": [
+    "data modify storage typesetting:layout input.width set value 114",
+    "data modify storage typesetting:layout input.manuscript set value 1",
+    "data modify storage typesetting:layout input.quantity set value 16",
+    "data modify storage typesetting:layout input.profile set value 2",
+    "time set noon",
+    "weather clear",
+    "function typesetting:press",
+    "tp @s ~ ~ ~1.2 180 -4"
+  ],
+  "next": [
+    "data modify storage typesetting:layout input.quantity set value 117",
+    "data modify storage typesetting:layout input.width set value 78",
+    "function typesetting:dialog"
+  ],
+  "quantity": 16,
+  "nextQuantity": 117,
+  "measure": 114,
+  "nextMeasure": 78
+}

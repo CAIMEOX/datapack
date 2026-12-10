@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "function": "typesetting_test:solver",
+  "environment": "minecraft:default",
+  "structure": "typesetting_test:room",
+  "max_ticks": 400,
+  "required": true
+}

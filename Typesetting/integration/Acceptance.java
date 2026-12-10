@@ -1,0 +1,829 @@
+package typesetting.integration;
+
+import com.mojang.authlib.GameProfile;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.embedded.EmbeddedChannel;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.commands.data.EntityDataAccessor;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.TestFunctionLoader;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.common.ClientboundShowDialogPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.dialog.NoticeDialog;
+import net.minecraft.server.dialog.body.PlainMessage;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.Filterable;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.WritableBookContent;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignTextSlot;
+import net.minecraft.world.level.block.Blocks;
+
+public final class Acceptance {
+    public static void main(String[] args) throws Exception {
+        TestFunctionLoader.registerLoader(registrar -> {
+            registrar.accept(ResourceKey.create(Registries.TEST_FUNCTION, id("typesetting_test:solver")),
+                Acceptance::solver);
+            registrar.accept(ResourceKey.create(Registries.TEST_FUNCTION, id("typesetting_test:press")),
+                Acceptance::press);
+        });
+        net.minecraft.gametest.Main.main(args);
+    }
+
+    private static Identifier id(String text) {
+        return Identifier.parse(text);
+    }
+
+    private static void command(GameTestHelper test, ServerPlayer player, String text) {
+        var server = test.getLevel().getServer();
+        var source = server.createCommandSourceStack().withSuppressedOutput();
+        if (player != null) source = source.withEntity(player).withPosition(player.position());
+        if (player != null && text.startsWith("trigger ")) source = player.createCommandSourceStack().withSuppressedOutput();
+        server.getCommands().performPrefixedCommand(source, text);
+    }
+
+    private static CompoundTag storage(GameTestHelper test, String location) {
+        return test.getLevel().getServer().getCommandStorage().get(id(location));
+    }
+
+    private static CompoundTag layout(GameTestHelper test, String key) {
+        return storage(test, "typesetting:layout").getCompoundOrEmpty(key);
+    }
+
+    private static int revision(GameTestHelper test) {
+        return layout(test, "control").getIntOr("revision", -1);
+    }
+
+    private static int status(GameTestHelper test) {
+        return layout(test, "control").getIntOr("status", -1);
+    }
+
+    private static void solver(GameTestHelper test) {
+        command(test, null, "function solver_test:test");
+        test.succeedWhen(() -> {
+            var checks = storage(test, "solver_test:results").getListOrEmpty("checks");
+            test.assertTrue(checks.size() == 6, "Expected six solver results, found " + checks);
+            for (int i = 0; i < checks.size(); i++) {
+                test.assertTrue(checks.getIntOr(i, 0) == 1, "Solver fixture " + i + " failed: " + checks);
+            }
+            System.out.println("TYPESETTING solver " + checks + " after " + test.getTick() + " ticks");
+        });
+    }
+
+    private static final class TestConnection extends Connection {
+        private ClientboundShowDialogPacket dialog;
+
+        private TestConnection() {
+            super(PacketFlow.SERVERBOUND);
+        }
+
+        @Override
+        public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) {
+            if (packet instanceof ClientboundShowDialogPacket show) dialog = show;
+            super.send(packet, listener, flush);
+        }
+    }
+
+    private static ServerPlayer join(GameTestHelper test, TestConnection connection) {
+        var level = test.getLevel();
+        var server = level.getServer();
+        var profile = new GameProfile(UUID.randomUUID(), "PressTester");
+        var cookie = CommonListenerCookie.createInitial(profile, false);
+        var player = new ServerPlayer(server, level, profile, cookie.clientInformation());
+        new EmbeddedChannel(connection);
+        server.getPlayerList().placeNewPlayer(connection, player, cookie);
+        player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        var origin = test.absolutePos(new BlockPos(0, 2, 0));
+        // Keep the platform and both signs inside one loaded test chunk.
+        var pos = new BlockPos((origin.getX() & ~15) + 8, origin.getY(), (origin.getZ() & ~15) + 8);
+        level.getChunkAt(pos);
+        player.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        return player;
+    }
+
+    private static void inputs(GameTestHelper test, int manuscript, int quantity,
+                               int profile, int width, int inset, int insetLines, int target) {
+        command(test, null, "data modify storage typesetting:layout input merge value " +
+            "{manuscript:%d,quantity:%d,profile:%d,width:%d,inset:%d,insetLines:%d,target:%d}"
+                .formatted(manuscript, quantity, profile, width, inset, insetLines, target));
+    }
+
+    private static CompoundTag ready(GameTestHelper test, int expectedRevision) {
+        var result = layout(test, "published");
+        test.assertTrue(status(test) == 2 && result.getIntOr("revision", -1) == expectedRevision,
+            "Expected ready revision " + expectedRevision + ", found " + layout(test, "control"));
+        return result;
+    }
+
+    private static CompoundTag afterTrigger(GameTestHelper test, int previousRevision) {
+        int requested = revision(test);
+        test.assertTrue(requested > previousRevision, "Player trigger did not submit another revision");
+        return ready(test, requested);
+    }
+
+    private static List<Integer> checkLines(GameTestHelper test, CompoundTag result) {
+        var boxes = result.getListOrEmpty("boxes");
+        var lines = result.getListOrEmpty("lines");
+        var rendered = result.getListOrEmpty("rendered");
+        var profile = result.getIntOr("profile", -1);
+        var width = result.getIntOr("width", -1);
+        var inset = result.getIntOr("inset", -1);
+        var insetLines = result.getIntOr("insetLines", -1);
+        test.assertTrue(!lines.isEmpty() && rendered.size() == lines.size(), "Missing line components");
+        List<Integer> stops = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.getCompoundOrEmpty(i);
+            int stop = line.getIntOr("stop", -1);
+            int indent = i < insetLines ? inset : 0;
+            int delta = line.getIntOr("delta", Integer.MAX_VALUE);
+            test.assertTrue(line.getIntOr("first", -1) == start && start < stop && stop <= boxes.size(),
+                "Line " + i + " does not cover the next whole boxes: " + line);
+            test.assertTrue(line.getIntOr("indent", -1) == indent && line.getIntOr("width", -1) == width - indent,
+                "Line " + i + " has the wrong geometry: " + line);
+            int normal = 0, uniform = 0, stretch = 0, shrink = 0;
+            for (int j = start; j < stop; j++) {
+                var box = boxes.getCompoundOrEmpty(j);
+                normal += box.getIntOr("normal2", -1);
+                uniform += box.getIntOr("uniform2", -1);
+                if (j > start) {
+                    normal += box.getIntOr("gap", -1) * 2;
+                    uniform += box.getIntOr("gap", -1) * 2;
+                    stretch += box.getIntOr("stretch", -1);
+                    shrink += box.getIntOr("shrink", -1);
+                }
+                if (j + 1 < stop) {
+                    test.assertTrue(box.getIntOr("penalty", 0) > -10000, "Line spans a forced break");
+                }
+            }
+            if (stop < boxes.size()) {
+                var box = boxes.getCompoundOrEmpty(stop - 1);
+                test.assertTrue(box.getIntOr("penalty", 0) < 10000, "Line uses a forbidden break");
+                normal += box.getIntOr("suffixNormal2", 0);
+                uniform += box.getIntOr("suffixUniform2", 0);
+            }
+            int measured = switch (profile) {
+                case 0 -> normal;
+                case 1 -> uniform;
+                default -> Math.max(normal, uniform);
+            };
+            test.assertTrue(delta >= -shrink && delta <= stretch && (measured + 1) / 2 + delta <= width - indent,
+                "Line " + i + " exceeds the declared elasticity or width");
+            if (result.getIntOr("centered", 0) != 0) {
+                test.assertTrue(delta == 0, "Centered line adjusted the natural glue");
+            }
+            test.assertFalse(rendered.getCompoundOrEmpty(i).getListOrEmpty("extra").isEmpty(),
+                "Missing component spans for line " + i);
+            stops.add(stop);
+            start = stop;
+        }
+        test.assertTrue(start == boxes.size(), "Last line omits manuscript boxes");
+        return stops;
+    }
+
+    private static void checkMixed(GameTestHelper test, CompoundTag result) {
+        var text = new StringBuilder();
+        boolean bold = false;
+        boolean uniform = false;
+        for (var row : result.getListOrEmpty("rendered")) {
+            for (var span : ((CompoundTag) row).getListOrEmpty("extra")) {
+                var style = (CompoundTag) span;
+                var run = style.getStringOr("text", "");
+                text.append(run);
+                bold |= run.equals("守夜人。") && style.getBooleanOr("bold", false);
+                uniform |= run.equals("Gate") && style.getStringOr("font", "").equals("minecraft:uniform");
+            }
+        }
+        test.assertTrue(text.toString().contains("128 支火把。") && bold && uniform,
+            "Missing live quantity or mixed glyph styles: " + text);
+        for (var entry : result.getListOrEmpty("boxes")) {
+            var box = (CompoundTag) entry;
+            var combined = new StringBuilder();
+            for (var span : box.getListOrEmpty("spans")) {
+                combined.append(((CompoundTag) span).getStringOr("text", ""));
+            }
+            if (combined.toString().equals("128 支火把。")) {
+                // Half-pixel advances for the digits are 12+12+12 and 6+8+8.
+                // Both profiles add 8 for the space and 72 for the four CJK glyphs.
+                test.assertTrue(box.getIntOr("normal2", -1) == 116 &&
+                    box.getIntOr("uniform2", -1) == 102, "Wrong width for the live quantity: " + box);
+                return;
+            }
+        }
+        test.fail("Number and unit were not kept in one indivisible box");
+    }
+
+    private static boolean wallContainsLayout(GameTestHelper test, ServerPlayer owner) {
+        var published = layout(test, "published");
+        var rows = published.getListOrEmpty("rendered");
+        var geometry = published.getListOrEmpty("lines");
+        var expected = new ArrayList<String>();
+        var edition = storage(test, "typesetting:wall").getCompoundOrEmpty("edition");
+        int first = 8 * (edition.getIntOr("page", 1) - 1);
+        if (first < 0 || first >= rows.size()) return false;
+        for (int i = first; i < Math.min(first + 8, rows.size()); i++) {
+            var text = new StringBuilder();
+            for (var span : rows.getCompoundOrEmpty(i).getListOrEmpty("extra")) {
+                text.append(((CompoundTag) span).getStringOr("text", ""));
+            }
+            expected.add(text.toString());
+        }
+        for (var entity : test.getLevel().getAllEntities()) {
+            if (!(entity instanceof Display.TextDisplay) || !entity.entityTags().contains("typesetting.row")
+                || entity.distanceToSqr(owner) >= 64) continue;
+            var data = new EntityDataAccessor(entity).getData();
+            var text = ComponentSerialization.CODEC.parse(
+                RegistryOps.create(NbtOps.INSTANCE, test.getLevel().registryAccess()), data.get("text"))
+                .result();
+            if (text.isEmpty()) return false;
+            var actual = text.get().getString().split("\n", -1);
+            if (actual.length != expected.size()) return false;
+            for (int i = 0; i < actual.length; i++) {
+                String content = expected.get(i);
+                if (!actual[i].endsWith(content)) return false;
+                int inset = 0;
+                for (int j = 0; j < actual[i].length() - content.length(); j++) {
+                    int bit = actual[i].charAt(j) - 0xe000;
+                    if (bit < 0 || bit > 3) return false;
+                    inset += 1 << bit;
+                }
+                if (inset != geometry.getCompoundOrEmpty(first + i).getIntOr("indent", -1)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean signContainsText(GameTestHelper test, boolean hanging) {
+        for (var entity : test.getLevel().getAllEntities()) {
+            if (!entity.entityTags().contains("typesetting.anchor")) continue;
+            var pos = entity.blockPosition().offset(hanging ? 2 : -2, hanging ? 2 : 1, 0);
+            if (!(test.getLevel().getBlockEntity(pos) instanceof SignBlockEntity sign)) return false;
+            var messages = sign.getText(SignTextSlot.FRONT).getMessages(false);
+            var rows = layout(test, "published").getListOrEmpty("rendered");
+            if (messages.size() != 4 || rows.isEmpty()) return false;
+            for (int i = 0; i < 4; i++) {
+                String expected = "";
+                if (i == 3 && rows.size() > 4) expected = "See book";
+                else if (i < rows.size()) expected = ComponentSerialization.CODEC
+                    .parse(NbtOps.INSTANCE, rows.get(i)).getOrThrow().getString();
+                if (!messages.get(i).getString().equals(expected)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean bookContainsQuantity(ServerPlayer player, String quantity) {
+        return player.getInventory().contains(stack -> {
+            if (!stack.is(Items.WRITTEN_BOOK)) return false;
+            var book = stack.get(DataComponents.WRITTEN_BOOK_CONTENT);
+            return book != null && book.getPages(false).stream()
+                .anyMatch(page -> page.getString().contains(quantity));
+        });
+    }
+
+    private static void checkCustom(GameTestHelper test, CompoundTag result) {
+        test.assertTrue(result.getIntOr("manuscript", -1) == 4 && result.getIntOr("width", -1) == 60,
+            "Custom entry did not retain the requested wall geometry");
+        test.assertTrue(checkLines(test, result).equals(List.of(1, 2)),
+            "Custom forced break must separate two boxes that would fit together");
+        var boxes = result.getListOrEmpty("boxes");
+        test.assertTrue(boxes.size() == 2, "A staged edit changed the private custom snapshot");
+        var first = boxes.getCompoundOrEmpty(0);
+        var second = boxes.getCompoundOrEmpty(1);
+        test.assertTrue(first.getIntOr("normal2", -1) == 46 && first.getIntOr("uniform2", -1) == 32
+            && first.getIntOr("suffixNormal2", -1) == 12 && first.getIntOr("suffixUniform2", -1) == 6
+            && second.getIntOr("normal2", -1) == 30 && second.getIntOr("uniform2", -1) == 30,
+            "Custom half-pixel advances changed in the snapshot");
+        var rendered = result.getListOrEmpty("rendered");
+        var firstSpans = rendered.getCompoundOrEmpty(0).getListOrEmpty("extra");
+        var secondSpans = rendered.getCompoundOrEmpty(1).getListOrEmpty("extra");
+        test.assertTrue(firstSpans.size() == 3 && secondSpans.size() == 2 &&
+            firstSpans.getCompoundOrEmpty(2).getStringOr("font", "").equals("typesetting:line_end") &&
+            secondSpans.getCompoundOrEmpty(1).getStringOr("font", "").equals("typesetting:line_end") &&
+            firstSpans.getCompoundOrEmpty(0).getStringOr("text", "").equals("Mark") &&
+            firstSpans.getCompoundOrEmpty(1).getStringOr("text", "").equals("-") &&
+            secondSpans.getCompoundOrEmpty(0).getStringOr("text", "").equals("Gate") &&
+            secondSpans.getCompoundOrEmpty(0).getStringOr("font", "").equals("minecraft:uniform"),
+            "Custom text, suffix or style changed before rendering");
+    }
+
+    private static String boxText(CompoundTag box) {
+        return box.getListOrEmpty("spans").stream().map(span -> ((CompoundTag)span).getStringOr("text", ""))
+            .collect(java.util.stream.Collectors.joining());
+    }
+
+    private static void checkLorem(GameTestHelper test, CompoundTag job, String source) {
+        var boxes = job.getListOrEmpty("boxes");
+        var rows = job.getListOrEmpty("lines");
+        var original = new StringBuilder();
+        for (var entry : boxes) {
+            var box = (CompoundTag) entry;
+            if (box.getIntOr("gap", 0) != 0) original.append(' ');
+            original.append(boxText(box));
+        }
+        var pages = job.getListOrEmpty("sourcePages");
+        String saved = pages.stream().map(tag -> tag.asString().orElseThrow()).collect(java.util.stream.Collectors.joining(" "));
+        test.assertTrue(original.toString().equals(source) && source.split(" ").length == 69 && saved.equals(source),
+            "Lost text or inserted a permanent hyphen");
+        test.assertTrue(boxes.size() > 69 && job.getIntOr("manuscript", -1) == 5, "Missing automatic discretionary breaks");
+        checkLines(test, job);
+        int width = job.getIntOr("width", 0), full = 0, maxGap = 0, gapSum = 0;
+        for (int i = 0; i < rows.size() - 1; i++) {
+            var row = rows.getCompoundOrEmpty(i);
+            int stop = row.getIntOr("stop", -1), first = row.getIntOr("first", -1);
+            int body2 = 2 * row.getIntOr("delta", 0) + boxes.getCompoundOrEmpty(stop - 1).getIntOr("suffixNormal2", 0);
+            for (int j = first; j < stop; j++) {
+                var b = boxes.getCompoundOrEmpty(j);
+                body2 += b.getIntOr("normal2", -1) + (j > first ? 2 * b.getIntOr("gap", 0) : 0);
+            }
+            int gap = width - (body2 + 1) / 2;
+            if (gap == 0) full++;
+            maxGap = Math.max(maxGap, gap);
+            gapSum += gap;
+        }
+        int bodyRows = rows.size() - 1;
+        System.out.printf("TYPESETTING Lorem %d px: %d boxes, %d rows, %d/%d full, total right gap %d px, max %d px%n",
+            width, boxes.size(), rows.size(), full, bodyRows, gapSum, maxGap);
+        test.assertTrue(width == 114 ? full == bodyRows : full * 3 >= bodyRows * 2 && gapSum <= 3 * bodyRows,
+            "Visible right margin regressed at " + width + " px");
+    }
+
+    private static void press(GameTestHelper test) {
+        var connection = new TestConnection();
+        var player = join(test, connection);
+        var wide = new ArrayList<Integer>();
+        UUID[] wallId = new UUID[1];
+        int[] request = new int[1];
+        long[] submitted = new long[1];
+        long[] readyAfter = new long[1];
+        int[] stable = new int[1];
+        int[] superseded = {-1};
+        test.onEachTick(() -> test.assertFalse(superseded[0] >= 0 &&
+            layout(test, "published").getIntOr("revision", -1) == superseded[0],
+            "Superseded job reached published storage"));
+        CompoundTag[] beforeInvalid = new CompoundTag[1];
+        var sequence = test.startSequence()
+            .thenExecute(() -> {
+                command(test, player, "function typesetting:press");
+                var installed = storage(test, "typesetting:scene").getCompoundOrEmpty("installation");
+                test.assertTrue(installed.getIntOr("placed", 0) == 1, "Press installation failed at " + player.position());
+                inputs(test, 0, 9, 0, 114, 0, 0, 0);
+                command(test, player, "function typesetting:apply");
+                request[0] = revision(test);
+                submitted[0] = test.getTick();
+                test.assertTrue(status(test) == 1, "Wall layout did not enter the cooperative queue");
+            })
+            .thenWaitUntil(() -> {
+                wide.addAll(checkLines(test, ready(test, request[0])));
+                readyAfter[0] = test.getTick() - submitted[0];
+                test.assertTrue(readyAfter[0] > 0, "Layout did not span server ticks");
+            })
+            .thenWaitUntil(() -> test.assertTrue(wallContainsLayout(test, player), "Press text display did not match the wide layout"))
+            .thenExecute(() -> {
+                System.out.println("TYPESETTING wall width 114 ready after " + readyAfter[0] +
+                    " ticks, displayed after " + (test.getTick() - submitted[0]) + " ticks");
+                for (var entity : test.getLevel().getAllEntities()) {
+                    if (entity.entityTags().contains("typesetting.row")) wallId[0] = entity.getUUID();
+                }
+                test.assertTrue(wallId[0] != null, "Wall identity missing");
+                inputs(test, 0, 9, 0, 90, 0, 0, 0);
+                command(test, player, "function typesetting:apply");
+                request[0] = revision(test);
+                submitted[0] = test.getTick();
+            })
+            .thenWaitUntil(() -> {
+                var narrow = checkLines(test, ready(test, request[0]));
+                test.assertTrue(!wide.equals(narrow), "Live width change did not alter breakpoints: " + narrow);
+                readyAfter[0] = test.getTick() - submitted[0];
+                System.out.println("TYPESETTING wall breaks " + wide + " -> " + narrow);
+                stable[0] = request[0];
+            })
+            .thenWaitUntil(() -> test.assertTrue(wallContainsLayout(test, player),
+                "Press text display did not change to the narrow layout"))
+            .thenExecute(() -> {
+                var sameWall = test.getLevel().getEntity(wallId[0]);
+                test.assertTrue(sameWall != null && sameWall.entityTags().contains("typesetting.row"),
+                    "Wall was destroyed and respawned during reflow");
+                System.out.println("TYPESETTING wall width 90 ready after " + readyAfter[0] +
+                    " ticks, displayed after " + (test.getTick() - submitted[0]) + " ticks");
+                inputs(test, 1, 9, 0, 90, 0, 0, 0);
+                command(test, player, "function typesetting:apply");
+                request[0] = revision(test);
+                test.assertTrue(status(test) == 1 && request[0] > stable[0], "First competing job did not start");
+            })
+            .thenExecuteAfter(2, () -> {
+                test.assertTrue(status(test) == 1, "First competing job finished before the stale-job test");
+                superseded[0] = request[0];
+                inputs(test, 1, 128, 1, 90, 12, 2, 0);
+                command(test, player, "function typesetting:apply");
+                test.assertTrue(revision(test) > request[0], "Second job did not supersede the first");
+                request[0] = revision(test);
+                submitted[0] = test.getTick();
+            })
+            .thenWaitUntil(() -> {
+                int published = layout(test, "published").getIntOr("revision", -1);
+                if (published != stable[0] && published != request[0]) {
+                    throw new AssertionError("Superseded job published revision " + published);
+                }
+                var result = ready(test, request[0]);
+                test.assertTrue(result.getIntOr("quantity", -1) == 128 &&
+                    result.getIntOr("profile", -1) == 1, "Stale snapshot won the request race");
+                test.assertTrue(result.getIntOr("inset", -1) == 12 &&
+                    result.getIntOr("insetLines", -1) == 2, "Shaped request lost its line geometry");
+                checkLines(test, result);
+                checkMixed(test, result);
+                readyAfter[0] = test.getTick() - submitted[0];
+            })
+            .thenWaitUntil(() -> test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == request[0],
+                "The latest shaped job did not reach the press"))
+            .thenExecute(() -> {
+                System.out.println("TYPESETTING newest mixed job " + request[0] + " ready after " + readyAfter[0] +
+                    " ticks, delivered after " + (test.getTick() - submitted[0]) + " ticks");
+                command(test, player, "function typesetting:book");
+                request[0] = revision(test);
+            })
+            .thenWaitUntil(() -> {
+                var result = ready(test, request[0]);
+                test.assertTrue(result.getIntOr("target", -1) == 1, "Book entry did not select book geometry");
+                checkLines(test, result);
+            })
+            .thenWaitUntil(() -> test.assertTrue(bookContainsQuantity(player, "128"),
+                "Book entry did not give the player a native written book with the live quantity"))
+            .thenExecute(() -> {
+                inputs(test, 2, 128, 2, 90, 0, 0, 0);
+                command(test, player, "function typesetting:sign");
+                request[0] = revision(test);
+            })
+            .thenWaitUntil(() -> {
+                var result = ready(test, request[0]);
+                test.assertTrue(result.getIntOr("target", -1) == 3 && result.getIntOr("width", -1) == 90,
+                    "Standing sign entry did not select a 90 px measure");
+                test.assertTrue(result.getIntOr("centered", -1) == 1, "Standing sign lost natural centering");
+                checkLines(test, result);
+            })
+            .thenWaitUntil(() -> test.assertTrue(signContainsText(test, false),
+                "Standing sign did not receive four native front slots"))
+            .thenExecute(() -> {
+                command(test, player, "function typesetting:hanging");
+                request[0] = revision(test);
+            })
+            .thenWaitUntil(() -> {
+                var result = ready(test, request[0]);
+                test.assertTrue(result.getIntOr("target", -1) == 4 && result.getIntOr("width", -1) == 60,
+                    "Hanging sign entry did not select a 60 px measure");
+                test.assertTrue(result.getIntOr("centered", -1) == 1, "Hanging sign lost natural centering");
+                checkLines(test, result);
+            })
+            .thenWaitUntil(() -> test.assertTrue(signContainsText(test, true),
+                "Hanging sign did not receive four native front slots"))
+            .thenExecute(() -> {
+                connection.dialog = null;
+                command(test, player, "function typesetting:dialog");
+                request[0] = revision(test);
+            })
+            .thenWaitUntil(() -> {
+                var result = ready(test, request[0]);
+                test.assertTrue(result.getIntOr("target", -1) == 2 && result.getIntOr("centered", -1) == 0,
+                    "Dialog did not select justified paragraph breaks");
+                checkLines(test, result);
+            })
+            .thenWaitUntil(() -> {
+                test.assertTrue(connection.dialog != null && connection.dialog.dialog().value() instanceof NoticeDialog,
+                    "Dialog entry did not deliver a native notice to the requesting player");
+                var dialog = (NoticeDialog) connection.dialog.dialog().value();
+                var body = dialog.common().body();
+                int outerWidth = layout(test, "published").getIntOr("width", -1) + 8;
+                test.assertTrue(body.size() == 1 && body.getFirst() instanceof PlainMessage text
+                    && text.width() == outerWidth && text.contents().getString().contains("Bring"),
+                    "Dialog notice did not contain the laid-out text at the expected outer width");
+                var delivered = layout(test, "control").getIntOr("delivered", -1);
+                test.assertTrue(delivered == request[0], "Dialog receipt did not mark the revision delivered");
+                System.out.println("TYPESETTING book, standing sign, hanging sign and dialog jobs delivered");
+            })
+            .thenExecute(() -> {
+                stable[0] = revision(test);
+                inputs(test, 0, 9, 0, 114, 0, 0, 0);
+                command(test, player, "trigger type.action set 21");
+            })
+            .thenWaitUntil(() -> {
+                var result = afterTrigger(test, stable[0]);
+                test.assertTrue(result.getIntOr("manuscript", -1) == 1 &&
+                    result.getIntOr("quantity", -1) == 9, "Press action did not select the mixed manuscript");
+                checkLines(test, result);
+                stable[0] = revision(test);
+            })
+            .thenExecute(() -> command(test, player, "trigger type.count set 128"))
+            .thenWaitUntil(() -> {
+                var result = afterTrigger(test, stable[0]);
+                test.assertTrue(result.getIntOr("quantity", -1) == 128, "Count trigger did not update the quantity");
+                checkLines(test, result);
+                checkMixed(test, result);
+                stable[0] = revision(test);
+            })
+            .thenExecute(() -> command(test, player, "trigger type.width set 90"))
+            .thenWaitUntil(() -> {
+                var result = afterTrigger(test, stable[0]);
+                test.assertTrue(result.getIntOr("width", -1) == 90, "Width trigger did not update the measure");
+                checkLines(test, result);
+                beforeInvalid[0] = result.copy();
+                stable[0] = revision(test);
+            })
+            .thenExecute(() -> command(test, player, "trigger type.width set 1"))
+            .thenWaitUntil(() -> {
+                var control = layout(test, "control");
+                test.assertTrue(revision(test) > stable[0] && status(test) == 3 &&
+                    control.getIntOr("failedAt", -1) == 0, "Impossible width did not report the first box");
+                test.assertTrue(layout(test, "published").equals(beforeInvalid[0]),
+                    "An infeasible layout overwrote the prior publication");
+                stable[0] = revision(test);
+            })
+            .thenExecute(() -> command(test, player, "trigger type.width set 114"))
+            .thenWaitUntil(() -> {
+                var result = afterTrigger(test, stable[0]);
+                test.assertTrue(result.getIntOr("width", -1) == 114 &&
+                    result.getIntOr("quantity", -1) == 128, "New valid request did not recover after overflow");
+                checkLines(test, result);
+            })
+            .thenWaitUntil(() -> test.assertTrue(wallContainsLayout(test, player),
+                "Recovered layout did not reach the press wall"))
+            .thenExecute(() -> {
+                System.out.println("TYPESETTING player triggers, overflow preservation and recovery passed");
+                inputs(test, 0, 128, 0, 60, 0, 0, 0);
+                command(test, null, "data modify storage typesetting:layout custom set value [" +
+                    "{spans:[{text:'Mark'}],normal2:46,uniform2:32,penalty:-10000," +
+                    "suffix:[{text:'-'}],suffixNormal2:12,suffixUniform2:6}," +
+                    "{spans:[{text:'Gate',font:'minecraft:uniform'}],normal2:30,uniform2:30,gap:4}]");
+                command(test, player, "function typesetting:custom");
+                request[0] = revision(test);
+                command(test, null, "data modify storage typesetting:layout custom set value " +
+                    "[{spans:[{text:'Staged edit'}],normal2:110,uniform2:78}]");
+            })
+            .thenWaitUntil(() -> {
+                var result = ready(test, request[0]);
+                checkCustom(test, result);
+                beforeInvalid[0] = result.copy();
+            })
+            .thenWaitUntil(() -> test.assertTrue(wallContainsLayout(test, player), "Custom lines did not reach the wall"))
+            .thenExecute(() -> {
+                command(test, null, "data modify storage typesetting:layout custom set value " +
+                    "[{spans:[{text:'Missing advance'}],normal2:110}]");
+                stable[0] = revision(test);
+                command(test, player, "function typesetting:custom");
+            })
+            .thenWaitUntil(() -> {
+                var control = layout(test, "control");
+                test.assertTrue(revision(test) > stable[0] && status(test) == 3 &&
+                    control.getIntOr("failedAt", -1) == 0,
+                    "Missing custom advance did not report a failed revision at the first box");
+                test.assertTrue(layout(test, "published").equals(beforeInvalid[0]),
+                    "Malformed custom draft overwrote the prior publication");
+                System.out.println("TYPESETTING custom spans, forced suffix, draft snapshot and malformed rejection passed");
+            });
+        var defects = new ArrayList<String>();
+        sequence.thenExecuteAfter(2, () -> {
+            if (layout(test, "control").getIntOr("delivered", -1) == revision(test)) {
+                defects.add("Rejected revision was marked delivered");
+            }
+        });
+        for (var malformed : List.of("{spans:'abc',normal2:14,uniform2:14}",
+                "{spans:[{bold:1b}],normal2:14,uniform2:14}",
+                "{spans:[{text:42}],normal2:14,uniform2:14}",
+                "{spans:[{text:'A\\nB'}],normal2:24,uniform2:16}",
+                "{spans:[{text:'A',extra:[{text:'hidden text'}]}],normal2:12,uniform2:8}",
+                "{spans:[{text:'A',bold:'yes'}],normal2:12,uniform2:8}",
+                "{spans:[{text:'A'}],normal2:12,uniform2:8,suffix:[{text:'-'}]}",
+                "{spans:[{text:'A'}],normal2:12,uniform2:8,suffixNormal2:8}",
+                "{spans:[{text:'A'}],normal2:12,uniform2:8,suffix:'bad',suffixNormal2:6,suffixUniform2:6}")) {
+            sequence.thenExecute(() -> {
+                beforeInvalid[0] = layout(test, "published").copy();
+                command(test, null, "data modify storage typesetting:layout custom set value [" + malformed + "]");
+                command(test, player, "function typesetting:custom");
+            }).thenWaitUntil(() -> {
+                test.assertTrue(status(test) != 1, "Checking custom spans");
+                if (status(test) != 3 || layout(test, "control").getIntOr("failedAt", -1) != 0
+                    || !beforeInvalid[0].equals(layout(test, "published"))) {
+                    defects.add("Accepted malformed custom box " + malformed);
+                }
+            });
+        }
+        var anchor = new BlockPos[1];
+        sequence.thenExecute(() -> {
+            for (var entity : test.getLevel().getAllEntities()) {
+                if (entity.entityTags().contains("typesetting.anchor")) anchor[0] = entity.blockPosition();
+            }
+            test.assertTrue(anchor[0] != null, "Station anchor missing");
+            test.getLevel().setBlockAndUpdate(anchor[0].offset(-2, 1, 0), Blocks.STONE.defaultBlockState());
+            inputs(test, 2, 16, 2, 90, 0, 0, 3);
+            command(test, player, "function typesetting:sign");
+            request[0] = revision(test);
+        }).thenWaitUntil(() -> test.assertTrue(status(test) != 1, "Printing to a blocked sign"))
+        .thenExecuteAfter(2, () -> {
+            if (status(test) != 4 || layout(test, "control").getIntOr("delivered", -1) == request[0]) {
+                defects.add("A stone block received a successful sign delivery receipt");
+            }
+            test.assertTrue(test.getLevel().getBlockState(anchor[0].offset(-2, 1, 0)).is(Blocks.STONE),
+                "Printing changed a foreign block");
+            test.getLevel().setBlockAndUpdate(anchor[0].offset(-2, 1, 0), Blocks.AIR.defaultBlockState());
+        });
+        for (int print = 0; print < 2; print++) {
+            sequence.thenExecute(() -> {
+                command(test, player, "function typesetting:sign");
+                request[0] = revision(test);
+            }).thenWaitUntil(() -> test.assertTrue(signContainsText(test, false) &&
+                layout(test, "control").getIntOr("delivered", -1) == request[0], "Identical sign reprint failed"));
+        }
+        sequence.thenExecute(() -> {
+            beforeInvalid[0] = layout(test, "published").copy();
+            stable[0] = revision(test);
+            command(test, null, "data modify storage typesetting:layout input.width set value 'ninety'");
+            command(test, player, "function typesetting:wall");
+        }).thenExecuteAfter(3, () -> {
+            if (revision(test) == stable[0] || status(test) != 3 ||
+                    !beforeInvalid[0].equals(layout(test, "published"))) defects.add("Malformed draft width lost its rejection");
+            command(test, null, "data modify storage typesetting:layout input.width set value 114");
+            command(test, null, "function typesetting:book");
+            if (status(test) != 4) defects.add("Personal print without a player left a pending delivery");
+        }).thenExecute(() -> {
+            var home = player.position();
+            player.setPos(home.x + 12, home.y, home.z);
+            connection.dialog = null;
+            command(test, player, "function typesetting:menu");
+            if (connection.dialog != null) defects.add("Opened a menu whose buttons are out of reach");
+            player.setPos(home.x, home.y, home.z);
+        }).thenExecute(() -> test.assertTrue(defects.isEmpty(), String.join(" | ", defects)));
+
+        var reloaded = new AtomicReference<CompletableFuture<Void>>();
+        sequence.thenExecute(() -> {
+            inputs(test, 1, 312, 2, 114, 12, 4, 0);
+            command(test, player, "function typesetting:apply");
+            request[0] = revision(test);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(status(test) == 1, "Reload fixture requires an in-flight request");
+            var server = test.getLevel().getServer();
+            reloaded.set(server.reloadResources(server.getPackRepository().getSelectedIds()));
+        }).thenWaitUntil(() -> {
+            test.assertTrue(reloaded.get().isDone(), "Waiting for resource reload");
+            reloaded.get().join();
+            var result = ready(test, request[0]);
+            test.assertTrue(result.getIntOr("quantity", -1) == 312, "Reload lost the submitted snapshot");
+            test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == request[0] &&
+                wallContainsLayout(test, player), "Reloaded work did not reach the wall");
+        }).thenExecute(() -> {
+            // Reopen the queued snapshot shape from before dialog line frames were introduced.
+            inputs(test, 0, 16, 0, 114, 0, 0, 2);
+            command(test, player, "function typesetting:apply");
+            request[0] = revision(test);
+            command(test, null, "schedule clear typesetting:work");
+            command(test, null, "data modify storage typesetting:layout pending.centered set value 1");
+            command(test, null, "data modify storage typesetting:layout control.status set value 2");
+            connection.dialog = null;
+            var server = test.getLevel().getServer();
+            reloaded.set(server.reloadResources(server.getPackRepository().getSelectedIds()));
+        }).thenWaitUntil(() -> {
+            test.assertTrue(reloaded.get().isDone(), "Waiting for dialog policy migration");
+            reloaded.get().join();
+            var result = ready(test, request[0]);
+            test.assertTrue(result.getIntOr("centered", -1) == 0 && connection.dialog != null &&
+                layout(test, "control").getIntOr("delivered", -1) == request[0],
+                "Reload left an unprinted dialog in the old centered format");
+        }).thenExecute(() -> System.out.println("TYPESETTING native reprint, rejection, blocked delivery and reload checks passed"));
+
+        String lorem = storage(test, "typesetting:layout").getStringOr("text", "");
+        for (int width : List.of(114, 75)) {
+            sequence.thenExecute(() -> {
+                inputs(test, 0, 16, 0, width, 0, 0, 0);
+                command(test, null, "data modify storage typesetting:layout input.hyphenation set value 2");
+                command(test, null, "data modify storage typesetting:layout text set value " + StringTag.quoteAndEscape(lorem));
+                command(test, player, "function typesetting:text");
+                request[0] = revision(test);
+                submitted[0] = test.getTick();
+                command(test, null, "data modify storage typesetting:layout text set value 'changed after submit'");
+            }).thenWaitUntil(() -> {
+                test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == request[0],
+                    "Plain text has not printed: " + layout(test, "control"));
+            }).thenExecute(() -> {
+                var job = ready(test, request[0]);
+                checkLorem(test, job, lorem);
+                var edition = storage(test, "typesetting:wall").getCompoundOrEmpty("edition");
+                test.assertTrue(edition.getIntOr("page", 0) == 1 && edition.getIntOr("pageCount", 0)
+                    == (job.getListOrEmpty("lines").size() + 7) / 8 && wallContainsLayout(test, player), "First wall page");
+                System.out.println("TYPESETTING Lorem submitted to wall in " + (test.getTick() - submitted[0]) + " ticks");
+                command(test, player, "trigger type.action set 81");
+            }).thenWaitUntil(() -> test.assertTrue(storage(test, "typesetting:wall").getCompoundOrEmpty("edition")
+                .getIntOr("page", 0) == 2 && wallContainsLayout(test, player), "Second wall page"));
+            for (int page = 3; page <= (width == 114 ? 3 : 4); page++) {
+                final int expected = page;
+                sequence.thenExecute(() -> command(test, player, "trigger type.action set 81"))
+                    .thenWaitUntil(() -> test.assertTrue(storage(test, "typesetting:wall").getCompoundOrEmpty("edition")
+                        .getIntOr("page", 0) == expected && wallContainsLayout(test, player), "Wall page " + expected));
+            }
+        }
+        var edited = List.of(Filterable.passThrough("Café  \"ink\"\\cart\r\n\r\n你好，世界。"),
+            new Filterable<>("original", java.util.Optional.of("filtered")));
+        sequence.thenExecute(() -> {
+            var book = new ItemStack(Items.WRITABLE_BOOK);
+            book.set(DataComponents.WRITABLE_BOOK_CONTENT, new WritableBookContent(edited));
+            player.setItemInHand(InteractionHand.MAIN_HAND, book);
+            inputs(test, 0, 16, 2, 114, 0, 0, 1);
+            command(test, player, "trigger type.action set 72");
+            stable[0] = revision(test);
+        }).thenWaitUntil(() -> {
+            var job = afterTrigger(test, stable[0]);
+            var src = job.getListOrEmpty("sourcePages");
+            test.assertTrue(src.size() == 2 && src.getStringOr(0, "").equals(edited.getFirst().raw())
+                && src.getStringOr(1, "").equals("filtered"), "Writable book pages, quotes, or filtered text lost");
+            checkLines(test, job);
+            var boxes = job.getListOrEmpty("boxes");
+            test.assertTrue(boxes.stream().anyMatch(b -> boxText((CompoundTag)b).equals("好，"))
+                && boxes.stream().anyMatch(b -> boxText((CompoundTag)b).equals("界。")), "Han and punctuation separated");
+            test.assertTrue(boxes.stream().filter(b -> ((CompoundTag)b).getIntOr("paragraphEnd", 0) == 1).count() == 2,
+                "CRLF, blank row or continuation across pages changed");
+            test.assertTrue(player.getMainHandItem().get(DataComponents.WRITABLE_BOOK_CONTENT).pages().equals(edited),
+                "Press modified the submitted book");
+        }).thenExecute(() -> command(test, player, "trigger type.action set 80"))
+          .thenWaitUntil(() -> test.assertTrue(storage(test, "typesetting:wall").getCompoundOrEmpty("edition")
+                .getIntOr("page", 0) == 3, "Printing a book replaced the wall edition"));
+        sequence.thenExecute(() -> {
+            var book = new ItemStack(Items.WRITABLE_BOOK);
+            int split = lorem.indexOf(" Duis");
+            book.set(DataComponents.WRITABLE_BOOK_CONTENT, new WritableBookContent(List.of(
+                Filterable.passThrough(lorem.substring(0, split)), Filterable.passThrough(lorem.substring(split + 1)))));
+            player.setItemInHand(InteractionHand.MAIN_HAND, book);
+            inputs(test, 0, 16, 0, 114, 0, 0, 1);
+            stable[0] = revision(test);
+            command(test, player, "trigger type.action set 92");
+        }).thenWaitUntil(() -> afterTrigger(test, stable[0]))
+          .thenExecute(() -> checkLorem(test, layout(test, "published"), lorem));
+        var divisions = List.of(List.of("hyphenation"), List.of("hy", "phen", "ation"), List.of("hy", "phe", "na", "tion"));
+        for (int language = 0; language < divisions.size(); language++) {
+            final int selected = language;
+            sequence.thenExecute(() -> {
+                inputs(test, 0, 16, 0, 114, 0, 0, 2);
+                command(test, null, "data modify storage typesetting:layout input.hyphenation set value " + selected);
+                command(test, null, "data modify storage typesetting:layout text set value 'hyphenation'");
+                command(test, player, "function typesetting:text");
+                request[0] = revision(test);
+            }).thenWaitUntil(() -> {
+                var job = ready(test, request[0]);
+                var pieces = job.getListOrEmpty("boxes").stream().map(b -> boxText((CompoundTag)b)).toList();
+                test.assertTrue(pieces.equals(divisions.get(selected)), "Wrong word breaks for language " + selected + ": " + pieces);
+                test.assertTrue(job.getListOrEmpty("lines").size() == 1 &&
+                    job.getListOrEmpty("rendered").getCompoundOrEmpty(0).getListOrEmpty("extra").stream()
+                       .noneMatch(s -> ((CompoundTag)s).getStringOr("text", "").equals("-")), "Untaken hyphen was printed");
+            });
+        }
+        for (var bad : List.of("A🙂", "   ", "x".repeat(4097), "x ".repeat(257))) {
+            sequence.thenExecute(() -> {
+                beforeInvalid[0] = layout(test, "published").copy();
+                command(test, null, "data modify storage typesetting:layout text set value " + StringTag.quoteAndEscape(bad));
+                command(test, player, "function typesetting:text");
+            }).thenWaitUntil(() -> test.assertTrue(status(test) != 1, "Processing malformed or oversized source"))
+            .thenExecute(() -> {
+                int expected = bad.startsWith("A") ? 1 : bad.isBlank() ? 3 : bad.length() > 4096 ? 4 : 2;
+                var ctl = layout(test, "control");
+                test.assertTrue(status(test) == 3 && ctl.getIntOr("problem", -1) == expected &&
+                    (!bad.startsWith("A") || ctl.getIntOr("failedAt", -1) == 1) &&
+                    (expected != 4 || ctl.getIntOr("failedAt", -1) == 4096) &&
+                    beforeInvalid[0].equals(layout(test, "published")), "Plain text diagnostic " + ctl);
+            });
+        }
+        sequence.thenExecute(() -> {
+            connection.dialog = null;
+            command(test, player, "trigger type.action set 70");
+        }).thenWaitUntil(() -> test.assertTrue(connection.dialog != null &&
+            connection.dialog.dialog().value() instanceof net.minecraft.server.dialog.MultiActionDialog form &&
+            form.common().inputs().size() == 2 && form.actions().size() == 4, "Native plain-text entry form did not open"))
+        .thenExecute(() -> {
+            var form = (net.minecraft.server.dialog.MultiActionDialog) connection.dialog.dialog().value();
+            var language = net.minecraft.server.dialog.action.Action.ValueGetter.of("0");
+            var action = form.actions().getLast().action().orElseThrow().createAction(java.util.Map.of("lang", language));
+            test.assertTrue(action.orElseThrow() instanceof net.minecraft.network.chat.ClickEvent.RunCommand click &&
+                click.command().equals("trigger type.action set 90"), "Book input language did not reach the player trigger");
+            System.out.println("TYPESETTING book input, Han, blank rows, English/Latin hyphens, wall paging and rejection passed");
+        })
+            .thenSucceed();
+    }
+}

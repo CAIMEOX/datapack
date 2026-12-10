@@ -1,0 +1,13 @@
+{
+  "pack": {
+    "description": "Village Press spacing",
+    "min_format": [
+      97,
+      1
+    ],
+    "max_format": [
+      97,
+      1
+    ]
+  }
+}

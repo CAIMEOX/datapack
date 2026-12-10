@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "typesetting_proof",
+  "version": "1.0.0",
+  "name": "Typesetting client acceptance",
+  "environment": "client",
+  "entrypoints": {"client": ["dev.caimeo.typesetting.ClientProof"]},
+  "depends": {"fabricloader": ">=0.19.5", "fabric-api": "*", "minecraft": "26.3", "java": ">=25"}
+}
