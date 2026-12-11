@@ -463,7 +463,7 @@ public final class Acceptance {
         geometricCases(t, owner);
         costs(t, owner);
         var saved = state(t).copy();
-        server(t, "function link_tiles:__oria/load");
+        server(t, "function link_tiles:zz_oria/load");
         t.assertTrue(saved.equals(state(t)), "matching-schema load preserves the game and incremental indices");
         System.out.println("LINK_TILES input, certificate clear, 50 incremental updates, hint, replay and reshuffle passed");
         t.succeed();

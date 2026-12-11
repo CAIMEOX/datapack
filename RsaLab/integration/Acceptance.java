@@ -125,7 +125,8 @@ public final class Acceptance {
         root.put("input",input);t.getLevel().getServer().getCommandStorage().set(STATE,root);
     }
     static void clean(GameTestHelper t) {
-        var runtime=t.getLevel().getServer().getCommandStorage().get(Identifier.fromNamespaceAndPath(NAMESPACE + ".task", "runtime"));
+        var runtime=t.getLevel().getServer().getCommandStorage()
+            .get(Identifier.fromNamespaceAndPath(NAMESPACE, "runtime")).getCompoundOrEmpty("tasks");
         t.assertFalse(runtime.contains("stack")||runtime.contains("arena"),"task releases temporary stack and arena");
     }
     static void terminal(GameTestHelper t,Runnable done) {

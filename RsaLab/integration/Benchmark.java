@@ -17,7 +17,7 @@ import net.minecraft.world.scores.ScoreHolder;
 public final class Benchmark {
     record Sample(long quota,long ns) {}
     static final int PACK_BUDGET = 48_000;
-    static final String RESUME=Acceptance.NAMESPACE+".task:__oria/task/resume";
+    static final String RESUME=Acceptance.NAMESPACE+":zz_oria/task/resume";
     static final java.lang.reflect.Field QUOTA;
     static { try { QUOTA=ExecutionContext.class.getDeclaredField("commandQuota");QUOTA.setAccessible(true); }
       catch(Exception e) { throw new ExceptionInInitializerError(e); } }
