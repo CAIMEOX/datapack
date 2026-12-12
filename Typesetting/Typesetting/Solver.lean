@@ -2,6 +2,8 @@ module
 
 public import Typesetting.Model
 public meta import Typesetting.Model
+public import Typesetting.Fitness
+public meta import Typesetting.Fitness
 import Typesetting.Measures
 public meta import Typesetting.Measures
 meta import Oria
@@ -13,7 +15,7 @@ open Oria
 /- The table is indexed by (break boundary, next line's geometry phase, previous fitness).
 The previous break's flagged status is a property of the boundary itself. -/
 private structure Cell where
-  cost : Int32 := 1000000000
+  cost : Int32 := Fitness.unreachable
   previous : Int32 := -1
   delta : Int32 := 0
   deriving Nbt.Repr
@@ -24,6 +26,28 @@ private structure Arena where
   deriving Nbt.Repr
 
 private def cell (i : Val Int32) := Arena.Nbt.cells.at i
+
+@[value_type]
+public structure Predecessors where
+  tight : Int32
+  normal : Int32
+  loose : Int32
+  veryLoose : Int32
+  deriving Oria.Object
+
+private def predecessors (base a b c d : Val Int32) := show Prog _ Predecessors from do
+  let surcharge ← (do
+    if base == 0 then return (0 : Val Int32)
+    else return I32.lit (4 * Fitness.jumpCost) : Prog _ Int32)
+  let k0 := Fitness.pack a 0
+  let k1 := Fitness.pack b 1
+  let k2 := Fitness.pack c 2
+  let k3 := Fitness.pack d 3
+  return {
+    tight := Fitness.best 0 k0 k1 k2 k3 surcharge
+    normal := Fitness.best 1 k0 k1 k2 k3 surcharge
+    loose := Fitness.best 2 k0 k1 k2 k3 surcharge
+    veryLoose := Fitness.best 3 k0 k1 k2 k3 surcharge }
 
 @[mcfunction]
 private def validate (job : Val (Nbt.Ref Job)) (n : Val Int32) := show Prog _ Int32 from do
@@ -85,7 +109,7 @@ A terminal line may leave a ragged margin. On retry, intermediate lines can also
 a ragged margin. Centered lines preserve every natural gap and score both margins. -/
 @[mcfunction]
 private def offer (s : Val (Nbt.Ref Arena))
-    (source targetBase baseCost available stretch shrink mode pen flagged : Val Int32) :
+    (preds : Val Predecessors) (base targetBase available stretch shrink mode pen flagged : Val Int32) :
     Prog IR.Nbt.copyGrade Unit := do
   if available < 0 - shrink || (mode == 1 && available < 0) ||
       (mode == 0 && available > stretch) then return Val.unit
@@ -112,24 +136,25 @@ private def offer (s : Val (Nbt.Ref Arena))
       if r < 0 then return (0 - r) else return r : Prog .pure Int32)
     let badness ← magnitude * magnitude * magnitude / 10000
     let currentFitness ← fitness.call r
-    let previousFitness ← source % 4
-    let fitnessJump := currentFitness - previousFitness
-    let fitnessCost ← (do
-      if source >= 4 && (fitnessJump > 1 || fitnessJump < -1) then
-          return (1000 : Val Int32)
-        else return (0 : Val Int32) : Prog .pure Int32)
+    let key ← (do
+      if currentFitness == 0 then return preds.tight
+      else if currentFitness == 1 then return preds.normal
+      else if currentFitness == 2 then return preds.loose
+      else return preds.veryLoose : Prog _ Int32)
+    let baseCost ← key / 4
+    let previousFitness ← key % 4
     -- Validation limits scored penalties to ±1,000. Forced and terminal breaks
     -- pass zero. At |r| ≤ 215, badness ≤ 993, so one edge costs at most
     -- 1,006,009 + 1,000,000 + 2,000. At 256 edges the absolute sum stays
     -- below 515 million and below the unreachable sentinel.
     let penaltyCost ← (do
       if pen < 0 then return (0 - pen * pen) else return (pen * pen) : Prog .pure Int32)
-    let total := baseCost + (10 + badness) * (10 + badness) + penaltyCost + fitnessCost + flagged
-    relax.call s source (targetBase + currentFitness) total delta
+    let total := baseCost + (10 + badness) * (10 + badness) + penaltyCost + flagged
+    relax.call s (base + previousFitness) (targetBase + currentFitness) total delta
 
 @[mcfunction]
 private def scan (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
-    (first n source targetPhase stride width profile policy baseCost priorFlag : Val Int32) :
+    (preds : Val Predecessors) (first n base targetPhase stride width profile policy priorFlag : Val Int32) :
     Prog grade Unit := do
   let rec loop (i : Val Int32) (line : Val Measures) : Prog grade Unit := do
     if i >= n then return Val.unit
@@ -142,6 +167,9 @@ private def scan (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
       else
         let stop := i + 1
         if penalty < 10000 || stop == n then
+          -- Keep measuring a prefix and scoring its optional break in separate
+          -- fuel regions, including on servers with a small command quota.
+          Task.checkpoint
           let finished ← Measures.atBreak job stop n next
           let required ← pixelWidth.call profile finished
           let hardEnd ← (do
@@ -157,7 +185,7 @@ private def scan (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
             if priorFlag != 0 && flagged != 0 && stop < n then
                 return (1000 : Val Int32)
               else return (0 : Val Int32) : Prog .pure Int32)
-          offer.call s source (stop * stride + targetPhase * 4) baseCost
+          offer.call s preds base (stop * stride + targetPhase * 4)
             (width - required) next.stretch next.shrink mode p flagCost
         if penalty <= -10000 then return Val.unit
         else loop stop next
@@ -169,14 +197,20 @@ private def forward (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
     (n phases width inset profile policy : Val Int32) : Prog grade Int32 := do
   let stride := phases * 4
   init.call s ((n + 1) * stride)
-  let rec loop (source farthest : Val Int32) : Prog grade Int32 := do
-    if source >= n * stride then return farthest
+  -- Feasibility, measures, flagged breaks and target phase are common to the
+  -- four previous fitness classes. Traverse the candidate lines once per group.
+  let rec loop (base farthest : Val Int32) : Prog grade Int32 := do
+    if base >= n * stride then return farthest
     else
       Task.checkpoint
-      let cost ← s.cells[source].cost
-      if cost < 1000000000 then
-        let first ← source / stride
-        let phaseOffset ← source % stride
+      let a ← s.cells[base].cost
+      let b ← s.cells[base + 1].cost
+      let c ← s.cells[base + 2].cost
+      let d ← s.cells[base + 3].cost
+      if I32.min (I32.min a b) (I32.min c d) < I32.lit Fitness.unreachable then
+        let preds ← predecessors base a b c d
+        let first ← base / stride
+        let phaseOffset ← base % stride
         let phase ← phaseOffset / 4
         let priorFlag ← (do
           if first == 0 then return (0 : Val Int32) else
@@ -186,9 +220,9 @@ private def forward (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
           if phase + 1 < phases then return (phase + 1) else return phase : Prog .pure Int32)
         let lineWidth ← (do
           if phase + 1 < phases then return (width - inset) else return width : Prog .pure Int32)
-        scan.call job s first n source nextPhase stride lineWidth profile policy cost priorFlag
-        loop (source + 1) first
-      else loop (source + 1) farthest
+        scan.call job s preds first n base nextPhase stride lineWidth profile policy priorFlag
+        loop (base + 4) first
+      else loop (base + 4) farthest
   let farthest ← loop 0 0
   let rec best (i selected minimum : Val Int32) : Prog grade Int32 := do
     if i >= (n + 1) * stride then return selected
@@ -197,7 +231,7 @@ private def forward (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
       let cost ← s.cells[i].cost
       if cost < minimum then best (i + 1) i cost
       else best (i + 1) selected minimum
-  best (n * stride) (0 - (farthest + 1)) 1000000000
+  best (n * stride) (0 - (farthest + 1)) (I32.lit Fitness.unreachable)
 
 @[mcfunction]
 private def backtrack (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))

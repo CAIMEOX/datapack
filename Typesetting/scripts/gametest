@@ -3,10 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 mode="${1:-all}"
+benchmark=false
 case "$mode" in
   all) tests='typesetting_test:*' ;;
   --solver) tests=typesetting_test:solver ;;
-  *) echo "usage: scripts/gametest [--solver]" >&2; exit 2 ;;
+  --benchmark) tests=typesetting_test:press; benchmark=true ;;
+  *) echo "usage: scripts/gametest [--solver|--benchmark]" >&2; exit 2 ;;
 esac
 
 java_bin="${TYPESETTING_JAVA:-${ORIA_JAVA:-java}}"
@@ -42,13 +44,13 @@ else
   lake build +Typesetting:datapackZip
   cp .lake/build/datapack-zips/Typesetting/Typesetting.game.zip "$run/packs/press.zip"
 fi
-lake build +TypesettingTests.Solver:datapackZip
+lake build TypesettingTests.Fitness +TypesettingTests.Solver:datapackZip
 cp .lake/build/datapack-zips/TypesettingTests.Solver/TypesettingTests.Solver.regressionPack.zip \
   "$run/packs/solver.zip"
 "$javac_bin" -cp "$classpath" -d "$run/classes" integration/Acceptance.java
 echo "Typesetting GameTest artifacts: $run"
 cd "$run"
-if ! "$java_bin" -cp "$run/classes:$classpath" typesetting.integration.Acceptance \
+if ! "$java_bin" -Dtypesetting.benchmark="$benchmark" -cp "$run/classes:$classpath" typesetting.integration.Acceptance \
     --packs "$run/packs" --tests "$tests" --report "$run/report.xml" \
     --universe "$run/universe" >"$run/server.log" 2>&1; then
   tail -n 55 "$run/server.log"

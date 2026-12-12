@@ -70,15 +70,46 @@ private def hanGroups : Nbt.Global (Array Group) :=
     letters := block 0x3400 (0x4dc0-0x3400) ++ block 0x4e00 (0xa000-0x4e00)
     info := pack 1 0 18 18 }]
 
+private structure Metrics where
+  kinds : Array Int32 := #[]
+  normal : Array Int32 := #[0]
+  uniform : Array Int32 := #[0]
+  letters : Array Int32 := #[]
+  deriving Nbt.Repr
+
 private structure Scratch where
   page : String := ""
   needle : Needle := {}
   member : Members := {}
-  kinds : Array Int32 := #[]
-  normal : Array Int32 := #[0]
-  uniform : Array Int32 := #[0]
+  metrics : Metrics := {}
   ink : Int32 := 0
   deriving Nbt.Repr
+
+-- A disposable cache has no place in the persistent document schema. The worker
+-- stores complete columns together and only reads them for the matching edition.
+private def cache : DataTarget := .storage "typesetting:cache"
+private def revisionPath : Nbt.Query := .key "revision"
+private def metricsPath : Nbt.Query := .key "metrics"
+
+public def invalidate := show Prog _ Unit from do
+  (Data.remove cache revisionPath).ignore
+  (Data.remove cache metricsPath).ignore
+
+-- A pending, rejected or superseded job cannot authorize its columns for a
+-- different publication. The frozen page sequence also includes page boundaries.
+@[mcfunction]
+public def sameSource (job : Val (Nbt.Ref Job)) := show Prog _ Bool from do
+  let prior ← published.manuscript
+  if prior != 5 then return Oria.Bool.lit false
+  let revision ← published.revision
+  let cachedRevision ← Data.get cache (some revisionPath)
+  if revision != cachedRevision then return Oria.Bool.lit false
+  let source ← Nbt.snapshot job Job.Nbt.sourcePages
+  let cached ← Nbt.snapshot published Job.Nbt.sourcePages
+  Nbt.sameValue (Nbt.asData source) (Nbt.asData cached)
+
+public def stamp (job : Val (Nbt.Ref Job)) := show Prog _ Unit from do
+  (Nbt.store job Job.Nbt.revision cache revisionPath).ignore
 
 private def memChar := Scratch.Nbt.member.then (Members.Nbt.letters.at (I32.lit 0))
 private def chField : Nbt.Access (Val Int32) Scratch String := Scratch.Nbt.needle.then Needle.Nbt.ch
@@ -102,7 +133,7 @@ private def failAt (job : Val (Nbt.Ref Job)) (reason atPos : Val Int32) := show 
 
 @[mcfunction]
 private def measure (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
-    (map : Val (Nbt.Ref Hyphenation.Breaks)) (length offset : Val Int32) : Prog grade Bool := do
+    (length offset : Val Int32) : Prog grade Bool := do
   let rec scan (i normal uniform : Val Int32) : Prog grade Bool := do
     if i >= length then return Oria.Bool.lit true
     else
@@ -115,13 +146,29 @@ private def measure (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
       let flags ← info / 64
       let letter ← flags % 32
       let kind ← flags / 32
-      Nbt.append s Scratch.Nbt.normal (.i32 (normal + width))
-      Nbt.append s Scratch.Nbt.uniform (.i32 (uniform + forced))
-      Nbt.append s Scratch.Nbt.kinds (.i32 kind)
-      Nbt.append map Hyphenation.Breaks.Nbt.letters (.i32 letter)
-      Nbt.append map Hyphenation.Breaks.Nbt.weights (.i32 0)
+      Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.normal) (.i32 (normal + width))
+      Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.uniform) (.i32 (uniform + forced))
+      Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.kinds) (.i32 kind)
+      Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.letters) (.i32 letter)
       scan (i + 1) (normal + width) (uniform + forced)
   scan 0 0 0
+
+-- Language changes need new pattern weights, but the glyph measurements and
+-- alphabet indices are independent of the selected dictionary.
+@[mcfunction]
+private def restore (s : Val (Nbt.Ref Scratch)) (page n : Val Int32) := show Prog _ Unit from do
+  let src := metricsPath.at (.dynamic page)
+  let column := fun (field : Nbt.Field Metrics (Array Int32)) (i : Val Int32) =>
+    Data.get cache (some ((src.field field.key.text).at (.dynamic i)))
+  Task.forRange 0 n fun i => do
+    let normal ← column Metrics.Nbt.normal.focus (i+1)
+    let uniform ← column Metrics.Nbt.uniform.focus (i+1)
+    let kind ← column Metrics.Nbt.kinds.focus i
+    let letter ← column Metrics.Nbt.letters.focus i
+    Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.normal) (.i32 normal)
+    Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.uniform) (.i32 uniform)
+    Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.kinds) (.i32 kind)
+    Nbt.append s (Scratch.Nbt.metrics.then Metrics.Nbt.letters) (.i32 letter)
 
 private def hyphen : Box :=
   let w := (FontMetrics.glyph '-').get (by decide)
@@ -138,10 +185,10 @@ private def emitBox (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
   if ending == 1 then Nbt.append job Job.Nbt.boxes (.literal hyphen)
   else Nbt.append job Job.Nbt.boxes (.literal {spans := #[{}]})
   let b := Job.Nbt.boxes.at index
-  let n ← s.normal[stop]
-  let n0 ← s.normal[first]
-  let u ← s.uniform[stop]
-  let u0 ← s.uniform[first]
+  let n ← s.metrics.normal[stop]
+  let n0 ← s.metrics.normal[first]
+  let u ← s.metrics.uniform[stop]
+  let u0 ← s.metrics.uniform[first]
   (Nbt.set job (b.then Box.Nbt.normal2) (.i32 (n-n0))).ignore
   (Nbt.set job (b.then Box.Nbt.uniform2) (.i32 (u-u0))).ignore
   (Nbt.sliceString job ((b.then (Box.Nbt.spans.at 0)).then Span.Nbt.text)
@@ -181,7 +228,7 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
       else emitBox.call job s start n before 0 offset
     else
       Task.checkpoint
-      let kind ← s.kinds[i]
+      let kind ← s.metrics.kinds[i]
       if kind == 6 || kind == 7 || kind == 8 then
         if start >= 0 then
           let ok ← emitBox.call job s start i before 0 offset
@@ -198,7 +245,7 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
         else
           let suffix ← (do
             if i+1 < n then
-              let next ← s.kinds[i+1]
+              let next ← s.metrics.kinds[i+1]
               if next < 6 then return (1 : Val Int32) else return 0
             else return 0 : Prog IR.Nbt.readGrade Int32)
           let ok ← emitBox.call job s start i before suffix offset
@@ -241,10 +288,11 @@ private def pageGlue (job : Val (Nbt.Ref Job)) (prior first : Val Int32) : Prog 
 /-- Turn the frozen string pages into boxes on the game server. All user text is copied by
 native substring operations. The font matcher takes a native compound snapshot, as in RsaLab. -/
 @[mcfunction]
-public def prepare (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
+private def build (job : Val (Nbt.Ref Job)) (reuse : Val Bool) : Prog grade Bool := do
   (Nbt.clear job Job.Nbt.boxes).ignore
   let count ← Nbt.length job Job.Nbt.sourcePages
   let language ← job.hyphenation
+  let columns ← Nbt.alloc (#[] : Array Metrics)
   let rec page (i offset ink prior : Val Int32) : Prog grade Bool := do
     if i >= count then
       if ink == 0 then failAt job 3 0 else return Oria.Bool.lit true
@@ -258,20 +306,40 @@ public def prepare (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
       if changed then return ← failAt job 3 offset
       let n ← Nbt.stringLength s Scratch.Nbt.page
       if n > 4096 - offset then return ← failAt job 4 4096
-      let ok ← measure.call job s breaks n offset
-      if !ok then return Oria.Bool.lit false
+      if reuse then restore.call s i n
+      else
+        let ok ← measure.call job s n offset
+        if !ok then return Oria.Bool.lit false
+        Nbt.appendFrom columns .root s Scratch.Nbt.metrics
+      if n > 0 then
+        Nbt.copy breaks Hyphenation.Breaks.Nbt.letters s (Scratch.Nbt.metrics.then Metrics.Nbt.letters)
+        Nbt.appendReplicate breaks Hyphenation.Breaks.Nbt.weights n (0 : Int32)
       Hyphenation.mark.call breaks language
       let first ← (do
-        if n > 0 then Nbt.readI32 s (Scratch.Nbt.kinds.at 0) else return (-1 : Val Int32) : Prog IR.Nbt.readGrade Int32)
+        if n > 0 then Nbt.readI32 s (Scratch.Nbt.metrics.then (Metrics.Nbt.kinds.at 0))
+        else return (-1 : Val Int32) : Prog IR.Nbt.readGrade Int32)
       let initialGlue ← (do
         if i == 0 then return (0 : Val Int32) else pageGlue.call job prior first : Prog IR.Nbt.copyGrade Int32)
       let donePage ← tokenize.call job s breaks n offset initialGlue
       if !donePage then return Oria.Bool.lit false
       let seen ← s.ink
       let tail ← (do
-        if n > 0 then Nbt.readI32 s (Scratch.Nbt.kinds.at (n-1)) else return prior : Prog IR.Nbt.readGrade Int32)
+        if n > 0 then Nbt.readI32 s (Scratch.Nbt.metrics.then (Metrics.Nbt.kinds.at (n-1)))
+        else return prior : Prog IR.Nbt.readGrade Int32)
       page (i+1) (offset+n+1) (ink+seen) tail
-  page 0 0 0 (-1)
+  let valid ← page 0 0 0 (-1)
+  if valid && !reuse then
+    invalidate
+    (Nbt.store columns .root cache metricsPath).ignore
+  return valid
+
+@[mcfunction]
+public def prepare (job : Val (Nbt.Ref Job)) : Prog grade Bool :=
+  build.call job (Oria.Bool.lit false)
+
+@[mcfunction]
+public def rehyphenate (job : Val (Nbt.Ref Job)) : Prog grade Bool :=
+  (build.call job (Oria.Bool.lit true)).orElse (prepare.call job)
 
 public def register : Datapack.Builder Unit := do
   Datapack.global text

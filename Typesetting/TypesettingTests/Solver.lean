@@ -83,6 +83,11 @@ private def sharedOverflow : Job := {width := 5, profile := 2, centered := 1, bo
 
 private def ragged : Job := {width := 7, boxes := #[word 6 6, word 6 6]}
 
+-- At box five the normal and loose predecessors tie at -77,416. The last
+-- edge must use the earlier class and decode the negative packed word exactly.
+private def tied : Job := {width := 10, boxes := #[1, 3, 4, 2, 2, 5].mapIdx fun i w =>
+  {word w w with gap := 2, stretch := 4, shrink := 2, penalty := if i == 4 then -300 else 0}}
+
 @[mcfunction]
 private def row (job : Val (Nbt.Ref Job)) (i first stop indent width delta : Val Int32) :
     Prog IR.Nbt.readGrade Bool := do
@@ -140,6 +145,13 @@ private def run : Prog grade Unit := do
   let raggedJob ← Nbt.alloc ragged
   let raggedOk ← twoLines.call raggedJob 1 2 7 0 0
   record.call raggedOk
+  let tiedJob ← Nbt.alloc tied
+  let solved ← Typesetting.Solver.solve.call tiedJob
+  let size ← Nbt.length tiedJob Job.Nbt.lines
+  let first ← row.call tiedJob 0 0 2 0 10 4
+  let middle ← row.call tiedJob 1 2 5 0 10 (-2)
+  let last ← row.call tiedJob 2 5 6 0 10 0
+  record.call (solved && size == 3 && first && middle && last)
 
 /-- Runtime checks report 1 for pass and 0 for fail, in fixture order. -/
 @[datapack]

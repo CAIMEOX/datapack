@@ -109,11 +109,28 @@ Submission snapshots the source. Later edits to `text`, the held book or `custom
 
 ## How the datapack computes the result
 
-The dynamic-programming table is indexed by the next box, the line-width phase and the previous line's fitness class. The previous breakpoint determines whether it was flagged. From each reachable state, a scan accumulates both font measures and the available stretch and shrink. Legal edges compete by cumulative demerits. Backtracking yields the chosen lines.
+The dynamic-programming table is indexed by the next box, the line-width phase and the previous line's fitness class. The previous breakpoint determines whether it was flagged. Each reachable pair of starting position and phase scans the line candidates once. The four previous fitness classes share the same glyph measurements, available stretch and shrink, discretionary suffix and flag penalty. Backtracking yields the chosen lines.
+
+For each possible next fitness class `k`, the solver minimizes `4 × (cost[f] + jump(f,k)) + f` over the four previous classes `f`. The jump costs 1,000 when the classes differ by more than one, and zero at the initial boundary. The low two bits select the first predecessor in the original scan order on a tie. Floor division and remainder by four also recover the correct pair for negative demerits. An earlier destination with the same cost keeps its predecessor.
+
+The Lean proof covers the bounded DP recurrence. `observed_transition` connects the Oria packed minimum and scoreboard arithmetic to four ordered relaxations. `forward_eq` lifts the equality of cost, predecessor and spacing adjustment to any sequence of scans with common feasible edges. `edge_bound`, `path_bound` and `sentinel` justify the cost range and unreachable marker. Run `lake build TypesettingTests.Fitness` to check these theorems. [Packed predecessor selection](Typesetting/Fitness.lean) · [Equivalence proof](TypesettingTests/Fitness.lean)
 
 The integer cost uses cubic badness, a line penalty, signed breakpoint demerits, and penalties for a large change of fitness or successive flagged breaks. The first justified pass stays inside the declared glue bounds. If no complete path exists, a second pass consumes the available stretch and scores the remaining right margin. A normal word gap in plain text is 4 px, with up to 5 px of stretch or 2 px of shrink. Paragraph-ending lines retain their natural spacing when they fit. Signs use two virtual margins totalling 24 px of stretch, fix the internal glue, and score the final line as well. Ratios and costs are bounded for Minecraft's signed 32-bit scores. [Knuth and Plass, *Breaking paragraphs into lines*](https://doi.org/10.1002/spe.4380111102) · [Runtime solver](Typesetting/Solver.lean) · [Input and output representation](Typesetting/Model.lean)
 
 Oria checkpoints split tokenization, language-pattern matching, table search, backtracking and text assembly across ticks. Every job has a private NBT arena. A synchronous revision check publishes the finished result, and a player ticket routes personal output. Lake compiles the existing hyph-utf8 dictionaries to indexed tables since Minecraft commands have no TeX runtime. The generated functions match those tables against each submission on the server. [Submission and publication](Typesetting/Workflow.lean) · [Pattern matcher](Typesetting/Hyphenation.lean) · [Native renderers](Typesetting/Render.lean)
+
+### Plain-text reflow
+
+The worker checks the frozen sequence of source pages against the last successful plain-text publication. Page boundaries, punctuation and case participate in the comparison. The internal `typesetting:cache` storage holds the matching revision and language-independent character classes, pattern letters and cumulative advances for both fonts. Reload clears this temporary state. Each hit creates a new job with its own revision and delivery ticket.
+
+| Change to the current plain manuscript | Work reused |
+|---|---|
+| Hyphenation language | Character measurements and alphabet indices. Recompute pattern weights and box boundaries. |
+| Width, inset, centering policy or font profile | Measured boxes with their discretionary breaks. Recompute line breaks. |
+| Different target with the same line geometry and profile | Line plan. Rebuild the target's native components. |
+| Same target and all layout inputs | Rendered rows. Deliver the new revision normally. |
+
+An edit, a missing cache or an intervening publication of a different manuscript starts fresh preparation. The custom measured input keeps its own validation path.
 
 ## Revision verification
 
@@ -146,6 +163,30 @@ scripts/gametest
 ~~~
 
 This checks the locked Java 26.3 server, builds the shipping pack and solver fixtures, and runs both GameTests. It needs JDK 25 and the pinned server jar, normally cached by the adjacent Oria checkout. Set `TYPESETTING_SERVER_JAR` to supply it. `scripts/gametest --solver` runs just the optimality, penalties, shape, font and fallback fixtures. The production test exercises real player triggers, the five publication paths, supersession, malformed input, a blocked sign, an identical reprint and recovery.
+
+### Fitness and cache measurements
+
+Run `scripts/gametest --benchmark` to measure the current pack. Set `TYPESETTING_PACK` to an earlier built ZIP to repeat the same workload against that pack. The driver records submission-to-wall ticks with normal scheduling, then repeats the sequence with one metered resume per tick. It counts executed command lines with `TraceCallbacks.onCommand` and reads the server's `ExecutionContext.commandQuota` before and after each resume. The two counts cover the worker callbacks. The surrounding submission, tick hook and delivery are included in the elapsed ticks. Each case checks the same published NBT in both runs, excluding the new revision number. The script prints the directory containing the SNBT snapshots.
+
+The following measurements used Minecraft Java 26.3, 128 registers, 12,000 units per callback and the 69-word Latin manuscript. Each cell lists **executed commands / quota units / ticks**. The baseline is the Typesetting code in `bce3d6f` with Oria `f934eca`. The middle build changes only the fitness solver. Cold cases require fresh measurements. In the edited case, changing the first letter of `Lorem` preserves the source length.
+
+| Case in submission order | Baseline | Grouped fitness | Grouped fitness and cache |
+|---|---:|---:|---:|
+| 114 px, cold | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 328,908 / 395,761 / 45 |
+| 114 → 75 px | 642,934 / 764,611 / 86 | 480,602 / 572,183 / 61 | 284,032 / 333,709 / 37 |
+| 75 → 114 px | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 134,144 / 159,229 / 22 |
+| Repeat 114 px | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 407 / 529 / 3 |
+| Disable hyphenation | 248,777 / 294,400 / 35 | 203,728 / 239,952 / 27 | 179,496 / 215,907 / 24 |
+| Edited, 75 px, Latin | 645,231 / 767,273 / 86 | 481,802 / 573,496 / 61 | 480,072 / 571,681 / 61 |
+| Original 75 px, cold | 642,934 / 764,611 / 86 | 480,602 / 572,183 / 61 | 478,829 / 570,282 / 61 |
+| 75 → 192 px | 733,951 / 863,638 / 108 | 545,169 / 643,024 / 76 | 348,713 / 404,773 / 53 |
+| 114 px, uniform font | 658,667 / 777,963 / 97 | 486,815 / 576,597 / 68 | 290,321 / 338,293 / 44 |
+| 114 px, shared profile, three inset rows | 1,049,971 / 1,240,998 / 138 | 644,703 / 762,633 / 79 | 448,286 / 524,448 / 56 |
+| Cold short text, 114 px | 9,482 / 11,604 / 4 | 9,340 / 11,406 / 4 | 9,847 / 12,062 / 4 |
+
+All 11 snapshots matched across the three builds. A separate native sweep compared the baseline and final pack for every integer width from 60 through 192 px in all three profiles. All 399 normalized publications were byte-identical. The new pack emits 1,373 functions with 11,388 command lines. The minimum callback budget fell from 442 to 399 units. All 11 layouts also completed with the server quota set to 399 for the worker callbacks.
+
+### Earlier backend measurements
 
 The native comparison used the same 69-word Latin sample, 128 registers and 12,000 command-cost units per slice on Java 26.3. Each row includes the preceding optimizations. Wall ticks run from submission through delivery in the press GameTest. Quota counts the server's command units for task resume callbacks only.
 

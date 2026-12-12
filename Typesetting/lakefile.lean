@@ -24,7 +24,7 @@ lean_lib Typesetting where
   needs := #[patternTable]
 
 lean_lib TypesettingTests where
-  roots := #[`TypesettingTests.Solver, `TypesettingTests.Revision]
+  roots := #[`TypesettingTests.Solver, `TypesettingTests.Fitness, `TypesettingTests.Revision]
 
 input_dir fontPack where
   path := "resourcepack"

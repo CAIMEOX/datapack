@@ -228,19 +228,71 @@ private def checkSpans (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
       loop (i + 1)
   loop 0
 
+-- Output adapters with identical geometry can share a plan. A change of
+-- target still requires new components, including dialog and wall padding.
 @[mcfunction]
-private def typeset (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
-  let id ← job.manuscript
-  if id == 4 then
-    let valid ← checkSpans.call job
-    if !valid then return Oria.Bool.lit false
-  else if id == 5 then
-    let valid ← Plain.prepare.call job
-    if !valid then return Oria.Bool.lit false
-  else Manuscript.prepare.call job
+private def reuseLines (job : Val (Nbt.Ref Job)) := show Prog _ Bool from do
+  let width ← job.width
+  let oldWidth ← published.width
+  let profile ← job.profile
+  let oldProfile ← published.profile
+  let centered ← job.centered
+  let oldCentered ← published.centered
+  let inset ← job.inset
+  let oldInset ← published.inset
+  let rows ← job.insetLines
+  let oldRows ← published.insetLines
+  if width != oldWidth || profile != oldProfile || centered != oldCentered ||
+      inset != oldInset || rows != oldRows then return Oria.Bool.lit false
+  (Nbt.copy job Job.Nbt.lines published Job.Nbt.lines).isSuccess
+
+@[mcfunction]
+private def solveAndRender (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
   let ok ← Solver.solve.call job
   if ok then Render.compose.call job
   return ok
+
+-- All hits copy into the new task's private snapshot. Even an identical
+-- reprint must publish its own request number and go through normal delivery.
+@[mcfunction]
+private def plainLayout (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
+  let same ← (Plain.sameSource.call job).getD (Oria.Bool.lit false)
+  if same then
+    Task.checkpoint
+    let language ← job.hyphenation
+    let priorLanguage ← published.hyphenation
+    if language != priorLanguage then
+      let valid ← Plain.rehyphenate.call job
+      if !valid then return Oria.Bool.lit false
+      return ← solveAndRender.call job
+    -- The frozen plain draft starts with empty boxes, lines and rows.
+    let hit ← (Nbt.copy job Job.Nbt.boxes published Job.Nbt.boxes).isSuccess
+    if hit then
+      let ready ← (reuseLines.call job).getD (Oria.Bool.lit false)
+      if !ready then return ← solveAndRender.call job
+      let target ← job.target
+      let priorTarget ← published.target
+      if target == priorTarget then
+        let copied ← (Nbt.copy job Job.Nbt.rendered published Job.Nbt.rendered).isSuccess
+        if copied then return Oria.Bool.lit true
+      Render.compose.call job
+      return Oria.Bool.lit true
+  let valid ← Plain.prepare.call job
+  if !valid then return Oria.Bool.lit false
+  solveAndRender.call job
+
+@[mcfunction]
+private def typeset (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
+  let id ← job.manuscript
+  if id == 5 then
+    let ok ← plainLayout.call job
+    if ok then Plain.stamp job
+    return ok
+  if id == 4 then
+    let valid ← checkSpans.call job
+    if !valid then return Oria.Bool.lit false
+  else Manuscript.prepare.call job
+  solveAndRender.call job
 
 /-- Read the live request at publication time. A pending request with a different number
 requeues work; a matching pending request may publish its result. -/
@@ -295,6 +347,7 @@ public def work : Prog grade Unit := do
 /-- A reload retires the old task pool. Resume an outstanding request using its snapshot. -/
 @[mcfunction]
 public def resume := show Prog _ Unit from do
+  Plain.invalidate
   let status ← control.status
   if status != 1 && status != 2 then return Val.unit
   if status == 2 then

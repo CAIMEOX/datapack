@@ -3,11 +3,19 @@ package typesetting.integration;
 import com.mojang.authlib.GameProfile;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.execution.ExecutionContext;
+import net.minecraft.commands.execution.TraceCallbacks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
@@ -39,6 +47,7 @@ import net.minecraft.world.item.component.WritableBookContent;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.scores.ScoreHolder;
 
 public final class Acceptance {
     public static void main(String[] args) throws Exception {
@@ -46,7 +55,7 @@ public final class Acceptance {
             registrar.accept(ResourceKey.create(Registries.TEST_FUNCTION, id("typesetting_test:solver")),
                 Acceptance::solver);
             registrar.accept(ResourceKey.create(Registries.TEST_FUNCTION, id("typesetting_test:press")),
-                Acceptance::press);
+                Boolean.getBoolean("typesetting.benchmark") ? Acceptance::benchmark : Acceptance::press);
         });
         net.minecraft.gametest.Main.main(args);
     }
@@ -79,11 +88,140 @@ public final class Acceptance {
         return layout(test, "control").getIntOr("status", -1);
     }
 
+    private record Sample(String name, int width, int profile, int language, int insetLines, String source) {}
+
+    private static final class Meter implements TraceCallbacks {
+        private long quota;
+        private long commands;
+        private int slices;
+
+        public void onCommand(int depth, String text) { commands++; }
+        public void onReturn(int depth, String text, int result) {}
+        public void onCall(int depth, Identifier function, int size) {}
+        public void onError(String message) {}
+        public void close() {}
+    }
+
+    private static int taskScore(GameTestHelper test, String key) {
+        var board = test.getLevel().getScoreboard();
+        var score = board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#task." + key), board.getObjective("typesetting.oria"));
+        return score == null ? 0 : score.value();
+    }
+
+    // Measure a fresh command context for each resume. Clear its next scheduled wake
+    // so only this driver advances the metered task, once per server tick.
+    private static void resumeMetered(GameTestHelper test, Field quota, Meter meter) {
+        var server = test.getLevel().getServer();
+        var source = server.createCommandSourceStack().withSuppressedOutput();
+        var running = new AtomicReference<ExecutionContext<?>>();
+        int[] initial = new int[1];
+        try {
+            Commands.executeCommandInContext(source, context -> {
+                running.set(context);
+                context.tracer(meter);
+                try {
+                    initial[0] = quota.getInt(context);
+                } catch (IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+                server.getCommands().performPrefixedCommand(source, "function typesetting:zz_oria/task/resume");
+            });
+            int used = initial[0] - quota.getInt(running.get());
+            test.assertTrue(used > 0 && used <= 12000, "Unexpected resume quota " + used);
+            if (taskScore(test, "phase") != 0) command(test, null, "schedule clear typesetting:zz_oria/task/resume");
+            meter.quota += used;
+            meter.slices++;
+        } catch (IllegalAccessException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void benchmark(GameTestHelper test) {
+        Field quota;
+        try {
+            quota = ExecutionContext.class.getDeclaredField("commandQuota");
+            quota.setAccessible(true);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        var player = join(test, new TestConnection());
+        String lorem = storage(test, "typesetting:layout").getStringOr("text", "");
+        var cases = List.of(
+            new Sample("cold114", 114, 0, 2, 0, lorem),
+            new Sample("warm75", 75, 0, 2, 0, lorem),
+            new Sample("warm114", 114, 0, 2, 0, lorem),
+            new Sample("repeat114", 114, 0, 2, 0, lorem),
+            new Sample("unhyphenated", 114, 0, 0, 0, lorem),
+            new Sample("edited", 75, 0, 2, 0, lorem.replaceFirst("Lorem", "lorem")),
+            new Sample("cold75", 75, 0, 2, 0, lorem),
+            new Sample("warm192", 192, 0, 2, 0, lorem),
+            new Sample("uniform", 114, 1, 2, 0, lorem),
+            new Sample("shaped", 114, 2, 2, 3, lorem),
+            new Sample("short", 114, 0, 2, 0, "A short text."));
+        var sequence = test.startSequence();
+        sequence.thenExecute(() -> command(test, player, "function typesetting:press"))
+            .thenWaitUntil(() -> test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == revision(test),
+                "Waiting for the initial edition"));
+        var reference = new ArrayList<CompoundTag>();
+        var ticks = new ArrayList<Long>();
+        for (boolean metered : List.of(false, true)) {
+            for (int i = 0; i < cases.size(); i++) {
+                int index = i;
+                Sample sample = cases.get(i);
+                long[] start = new long[1];
+                int[] requested = new int[1];
+                var meter = new Meter();
+                sequence.thenExecute(() -> {
+                    inputs(test, 5, 16, sample.profile, sample.width, sample.insetLines == 0 ? 0 : 32, sample.insetLines, 0);
+                    command(test, null, "data modify storage typesetting:layout input.hyphenation set value " + sample.language);
+                    command(test, null, "data modify storage typesetting:layout text set value " + StringTag.quoteAndEscape(sample.source));
+                    command(test, player, "function typesetting:text");
+                    start[0] = test.getTick();
+                    requested[0] = revision(test);
+                    test.assertTrue(status(test) == 1, "Failed to submit " + sample.name);
+                    if (metered) {
+                        command(test, null, "schedule clear typesetting:work");
+                        command(test, null, "function typesetting:work");
+                        command(test, null, "schedule clear typesetting:zz_oria/task/resume");
+                    }
+                }).thenWaitUntil(() -> {
+                    if (metered && taskScore(test, "phase") == 1) {
+                        resumeMetered(test, quota, meter);
+                    }
+                    test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == requested[0],
+                        "Waiting for " + sample.name);
+                }).thenExecute(() -> {
+                    var job = ready(test, requested[0]).copy();
+                    checkLines(test, job);
+                    test.assertTrue(wallContainsLayout(test, player), "Wall mismatch for " + sample.name);
+                    job.remove("revision");
+                    if (!metered) {
+                        reference.add(job);
+                        ticks.add(test.getTick() - start[0]);
+                        try {
+                            Files.writeString(Path.of(sample.name + ".snbt"), job.toString());
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    } else {
+                        test.assertTrue(reference.get(index).equals(job) && meter.slices == taskScore(test, "slices")
+                                && meter.commands > 0 && meter.slices + 2 == ticks.get(index),
+                            "Metering changed the output or missed a callback for " + sample.name);
+                        System.out.printf("TYPESETTING BENCH %s commands=%d quota=%d ticks=%d slices=%d rows=%d%n",
+                            sample.name, meter.commands, meter.quota, ticks.get(index), meter.slices,
+                            job.getListOrEmpty("lines").size());
+                    }
+                });
+            }
+        }
+        sequence.thenSucceed();
+    }
+
     private static void solver(GameTestHelper test) {
         command(test, null, "function solver_test:test");
         test.succeedWhen(() -> {
             var checks = storage(test, "solver_test:results").getListOrEmpty("checks");
-            test.assertTrue(checks.size() == 6, "Expected six solver results, found " + checks);
+            test.assertTrue(checks.size() == 7, "Expected seven solver results, found " + checks);
             for (int i = 0; i < checks.size(); i++) {
                 test.assertTrue(checks.getIntOr(i, 0) == 1, "Solver fixture " + i + " failed: " + checks);
             }
@@ -333,6 +471,12 @@ public final class Acceptance {
     private static String boxText(CompoundTag box) {
         return box.getListOrEmpty("spans").stream().map(span -> ((CompoundTag)span).getStringOr("text", ""))
             .collect(java.util.stream.Collectors.joining());
+    }
+
+    private static boolean hasFrame(CompoundTag job) {
+        var rows = job.getListOrEmpty("rendered");
+        var spans = rows.getCompoundOrEmpty(rows.size() - 1).getListOrEmpty("extra");
+        return spans.getCompoundOrEmpty(spans.size() - 1).getStringOr("font", "").equals("typesetting:line_end");
     }
 
     private static void checkLorem(GameTestHelper test, CompoundTag job, String source) {
@@ -777,6 +921,53 @@ public final class Acceptance {
             command(test, player, "trigger type.action set 92");
         }).thenWaitUntil(() -> afterTrigger(test, stable[0]))
           .thenExecute(() -> checkLorem(test, layout(test, "published"), lorem));
+        // Reuse the two-page manuscript. Equal geometry shares the line plan,
+        // but only the dialog receives a trailing frame on the last row.
+        var bookLayout = new AtomicReference<CompoundTag>();
+        sequence.thenWaitUntil(() -> test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == revision(test),
+                "Waiting for the two-page manuscript"))
+            .thenExecute(() -> {
+                bookLayout.set(layout(test, "published").copy());
+                connection.dialog = null;
+                command(test, player, "function typesetting:dialog");
+                request[0] = revision(test);
+            }).thenWaitUntil(() -> {
+                var job = ready(test, request[0]);
+                test.assertTrue(connection.dialog != null && job.getListOrEmpty("lines").equals(bookLayout.get().get("lines")),
+                    "Same geometry produced different book and dialog breaks");
+                test.assertTrue(hasFrame(job) && !hasFrame(bookLayout.get()), "Reused another target's native components");
+            });
+        for (int language : List.of(0, 2)) {
+            sequence.thenExecute(() -> {
+                command(test, null, "data modify storage typesetting:layout input.hyphenation set value " + language);
+                command(test, player, "function typesetting:book");
+                request[0] = revision(test);
+            }).thenWaitUntil(() -> {
+                var job = ready(test, request[0]);
+                if (language == 0) {
+                    test.assertTrue(job.getListOrEmpty("boxes").size() == 69, "Reused the previous hyphenation");
+                } else {
+                    test.assertTrue(job.getListOrEmpty("boxes").equals(bookLayout.get().get("boxes")) &&
+                        job.getListOrEmpty("rendered").equals(bookLayout.get().get("rendered")),
+                        "Cached measurements changed the multi-page layout");
+                }
+            });
+        }
+        sequence.thenExecute(() -> {
+            command(test, null, "data remove storage typesetting:cache metrics");
+            command(test, null, "data modify storage typesetting:layout input.hyphenation set value 0");
+            command(test, player, "function typesetting:book");
+            request[0] = revision(test);
+        }).thenWaitUntil(() -> test.assertTrue(ready(test, request[0]).getListOrEmpty("boxes").size() == 69,
+            "Missing cached columns did not fall back to fresh measurements"))
+        .thenExecute(() -> {
+            var server = test.getLevel().getServer();
+            reloaded.set(server.reloadResources(server.getPackRepository().getSelectedIds()));
+        }).thenWaitUntil(() -> {
+            test.assertTrue(reloaded.get().isDone(), "Waiting for cache invalidation");
+            reloaded.get().join();
+            test.assertFalse(storage(test, "typesetting:cache").contains("revision"), "Cache survived a reload");
+        });
         var divisions = List.of(List.of("hyphenation"), List.of("hy", "phen", "ation"), List.of("hy", "phe", "na", "tion"));
         for (int language = 0; language < divisions.size(); language++) {
             final int selected = language;
