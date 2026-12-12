@@ -13,6 +13,7 @@ The launcher builds the project's datapack ZIP with Lake and starts a fresh Mine
 | [RsaLab](RsaLab/README.md) | `/function rsa_lab:keygen` |
 | [LinkTiles](LinkTiles/README.md) | `/trigger link.action set 1` |
 | [Chip8](Chip8/README.md) | `/function chip8:place` |
+| [Spider](Spider/README.md) | `/function spider:spawn` |
 | [Typesetting](Typesetting/README.md) | `/trigger type.action set 1` |
 
 Accepts an absolute or relative path to a Lake project directory or its lakefile. For another Oria project, use `--module` to select a module and `--spec` to choose between multiple exported datapacks.

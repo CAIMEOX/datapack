@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Exercise only the shipping ZIP against a fresh world in the pinned vanilla server."""
+
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+root = Path(__file__).resolve().parents[1]
+oria = root.parent.parent / "oria"
+lock = json.loads((oria / "minecraft-26.3.lock.json").read_text())
+server = Path(os.environ.get("ORIA_SERVER_JAR", oria / ".lake/minecraft/server-26.3.jar"))
+if hashlib.sha1(server.read_bytes()).hexdigest() != lock["server"]["sha1"]:
+    raise SystemExit("Expected the server from oria/minecraft-26.3.lock.json")
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--no-build", action="store_true", help="exercise the existing ZIP")
+parser.add_argument("--terrain", action="store_true", help="compare casts with the vanilla block clipper")
+args = parser.parse_args()
+module, spec = ("SpiderTests", "terrain") if args.terrain else ("Spider", "game")
+if not args.no_build:
+    subprocess.run(["lake", "build", f"+{module}:datapackZip"], cwd=root, check=True)
+pack = root / ".lake/build/datapack-zips" / module / f"{module}.{spec}.zip"
+tick = []
+with zipfile.ZipFile(pack) as archive:
+    if not args.terrain:
+        entry = json.loads(archive.read("data/minecraft/tags/function/tick.json"))["values"][0]
+        tick = [f"-Dspider.tick={entry}"]
+    if any(b"bs." in archive.read(entry) for entry in archive.namelist()):
+        raise SystemExit("Unexpected library reference in spider pack")
+
+java = os.environ.get("ORIA_JAVA") or shutil.which("java", path="/opt/homebrew/opt/openjdk@25/bin") or shutil.which("java")
+javac = os.environ.get("ORIA_JAVAC", str(Path(java).with_name("javac")))
+bundle = root / ".lake/minecraft"
+bundle.mkdir(exist_ok=True)
+subprocess.run([java, "-DbundlerMainClass=", f"-DbundlerRepoDir={bundle}", "-jar", server],
+               cwd=bundle, check=True, stdout=subprocess.DEVNULL)
+run = Path(tempfile.mkdtemp(prefix="gametest.", dir=root / ".lake"))
+print(f"GameTest world and log in {run}", flush=True)
+jars = [bundle / "versions/26.3/server-26.3.jar", *sorted((bundle / "libraries").rglob("*.jar"))]
+classpath = os.pathsep.join(map(str, [run, *jars]))
+subprocess.run([javac, "-proc:none", "-cp", classpath, "-d", run,
+                *sorted((root / "integration").glob("*.java"))], cwd=run, check=True)
+packs = run / "packs"
+driver = packs / "driver"
+ns = driver / "data/spider_test"
+(ns / "structure").mkdir(parents=True)
+(ns / "test_instance").mkdir()
+(driver / "pack.mcmeta").write_text(json.dumps({
+    "pack": {"description": "Spider acceptance", "min_format": 121, "max_format": 121}}))
+shutil.copyfile(root / "integration/room.nbt", ns / "structure/room.nbt")
+(ns / "test_instance/walk.json").write_text(json.dumps({
+    "type": "minecraft:function", "function": "spider_test:walk", "structure": "spider_test:room",
+    "environment": "minecraft:default", "max_ticks": 650, "setup_ticks": 3, "required": True}))
+shutil.copyfile(pack, packs / pack.name)
+log = run / "server.log"
+command = [java, "-Xmx2G", *tick, "-cp", classpath, "Acceptance",
+        "--packs", packs, "--tests", "spider_test:walk", "--report", run / "report.xml",
+        "--universe", run / "world", "--verify", "false", "--repeatCount", "1"]
+with log.open("w") as output:
+    result = subprocess.run(command, cwd=run, stdout=output, stderr=subprocess.STDOUT, timeout=180)
+lines = log.read_text().splitlines()
+issues = [line for line in lines if any(msg in line for msg in
+          ("Serialization errors", "Failed to load function", "Command execution stopped due to limit",
+           "Failed to load registry", "Failed to parse", "duplicate UUID"))]
+for line in lines:
+    if "SPIDER_" in line or "required tests" in line:
+        print(line)
+if result.returncode or issues or not (run / "report.xml").exists():
+    raise SystemExit("\n".join(issues[:5] + lines[-30:]))
+cases = ET.parse(run / "report.xml").findall(".//testcase")
+if len(cases) != 1 or any(cases[0].find(tag) is not None for tag in ("failure", "error", "skipped")):
+    raise SystemExit("\n".join(lines[-30:]))
