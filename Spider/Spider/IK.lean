@@ -338,8 +338,8 @@ public def register : Builder Unit := do
     plan.system.register label
     plan.trial.register label
     plan.freeze.register label
-  json "context_float_provider" "less" ((max 0.02 (damping / 2.5)).encode fields).toOption.get!
-  json "context_float_provider" "more" ((min 8 (damping * 2.5)).encode fields).toOption.get!
-  json "context_float_provider" "half" ((stepScale * 0.5).encode fields).toOption.get!
+  numberProvider "less" (max 0.02 (damping / 2.5))
+  numberProvider "more" (min 8 (damping * 2.5))
+  numberProvider "half" (stepScale * 0.5)
 
 end Spider.IK

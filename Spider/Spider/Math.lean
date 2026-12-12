@@ -3,31 +3,28 @@ module
 public import Oria
 public import Oria.Datapack
 public import Oria.NumberProvider
-import Lean.Data.Json
 public meta import Oria
 public meta import Oria.Datapack
 public meta import Oria.NumberProvider
 
 /-!
-Native storage operands for 26.3 context float providers. Oria's input holes carry I32
-values. The walker also needs FloatTag operands that change every tick without reparsing
-a command macro. Resource references below bind those operands during provider encoding.
-
-NumberProvider.Calc orders the assignments. The walker stores temporary values in
-the group's reserved _t fields and publishes named outputs alongside them.
+Float providers read the walker's state from command storage on each evaluation.
+NumberProvider.Calc orders the assignments within a group. Temporary values occupy
+the group's reserved _t fields alongside its named outputs.
 -/
 
 namespace Spider.Math
 
 open Oria Oria.Std Oria.Std.Command.Arg Oria.Datapack
-open Oria.NumberProvider (Number Ref Encoding)
+open Oria.NumberProvider (Number Ref)
 
 public abbrev F := Number .float
 public abbrev Calc := NumberProvider.Calc .float Empty String
 public abbrev Formulas := List (String × F)
 export Oria.NumberProvider.Calc (output publish)
 
-@[expose] public def state : DataTarget := .storage "spider:state"
+@[expose] public def stateId : ResourceId := "spider:state"
+@[expose] public def state : DataTarget := .storage stateId
 @[expose] public def computeGrade : Grade := ⟨Req.all, Eff.world ||| Eff.random ||| Eff.scoreboardRead⟩
 @[expose] public def solveGrade : Grade := ⟨Req.all, Eff.world ||| Eff.random ||| Eff.scoreboardRead ||| Eff.failure⟩
 @[expose] public def simGrade : Grade :=
@@ -37,14 +34,11 @@ public def resource (name : String) : ResourceId :=
   letI : Inhabited ResourceId := ⟨"spider:invalid"⟩
   (ResourceId.parse s!"spider:{name}").toOption.get!
 
-private def fieldRef (group name : String) : Ref .float :=
-  .named (resource s!"{group}/{name}")
-
 public def field (group name : String) : F :=
-  Number.reference (fieldRef group name)
+  Number.storage stateId ((Nbt.Path.key group).field name)
 
 public def fieldAt (group : String) (index : Nat) (name : String) : F :=
-  Number.reference (.named (resource s!"{group}/{index}/{name}"))
+  Number.storage stateId (((Nbt.Path.key group).at (Int32.ofNat index)).field name)
 
 private def slotName : NumberProvider.Calc.Slot String → String
   | .temp index => s!"_t{index}"
@@ -58,32 +52,9 @@ public structure Batch (α : Type) where
   result : α
 
 public def batch {α : Type} (group : ResourceNamespace) (body : Calc α) : Batch α :=
-  let (result, values) := body.run fun slot => fieldRef group.render (slotName slot)
+  let (result, values) := body.run fun slot =>
+    Ref.storage stateId ((Nbt.Path.key group.render).field (slotName slot))
   ⟨group, values.toList.map (fun (slot, value) => (slotName slot, value)), result⟩
-
-private def operand (id : ResourceId) : Lean.Json :=
-  letI : Inhabited ResourcePath := ⟨"invalid"⟩
-  let key := (id.text.dropPrefix "spider:").toString
-  let path : Nbt.Path := match ResourcePath.segments (ResourcePath.parse key).toOption.get! with
-    | [group, name] => (Nbt.Path.key group).field name
-    | [group, index, name] => ((Nbt.Path.key group).at index.toInt?.get!).field name
-    | _ => .key key
-  Lean.Json.mkObj [
-    ("type", .str "minecraft:storage"), ("storage", .str "spider:state"),
-    ("path", .str (path.format.pretty 120))]
-
-public def fields : Encoding Empty Lean.Json := {
-  input := Empty.elim
-  integer := fun n => (Number.intConstant n).toJson
-  -- Preserve sub-micro tolerances and the coefficients of rotation series.
-  floating := fun n =>
-    (Lean.Json.parse ((Nbt.formatDecimal n.toFloat).pretty 120)).mapError
-      fun _ => .nonFiniteFloatConstant (toString n)
-  reference := operand
-  string := .str
-  list := fun xs => .arr xs.toArray
-  object := Lean.Json.mkObj
-}
 
 private def providerName (group name label : String) :=
   if label.isEmpty then s!"{group}/{name}" else s!"{group}/{label}/{name}"
@@ -100,7 +71,7 @@ public def register (group : String) (formulas : Formulas) (label : String := ""
   letI : Inhabited ResourcePath := ⟨"invalid"⟩
   for (name, formula) in formulas do
     let path := (ResourcePath.parse (providerName group name label)).toOption.get!
-    json "context_float_provider" path (formula.encode fields).toOption.get!
+    numberProvider path formula
 
 public def Batch.emit {α} (b : Batch α) (label : String := "") : Prog computeGrade Unit :=
   Math.emit b.group.render b.steps label
