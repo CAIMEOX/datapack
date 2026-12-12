@@ -22,6 +22,7 @@ private structure Cell where
 
 private structure Arena where
   cells : Array Cell := #[]
+  frontier : Int32 := 4
   line : Line := ⟨0, 0, 0, 0, 0⟩
   deriving Nbt.Repr
 
@@ -79,10 +80,12 @@ private def advance (profile : Val Int32) (line : Val Measures) : Prog .pure Int
   else if profile == 2 then return I32.max line.normal2 line.uniform2
   else return line.normal2
 
+private def excessRatio (x joints : Val Int32) : Val Int32 :=
+  I32.min (x * 2 + 100 - I32.min x joints) (I32.lit 215)
+
 /-- The first 100 points consume the word glue. Each extra half pixel
 costs one point within the tracking budget and two in the ragged margin.
 A terminal line that fits incurs no stretch, including in the second face. -/
-@[mcfunction]
 private def ratio (slack2 delta stretch shrink joints mode : Val Int32) : Prog .failure Int32 := do
   if mode == 1 then
     let margin ← slack2 * 50 / 24
@@ -92,7 +95,7 @@ private def ratio (slack2 delta stretch shrink joints mode : Val Int32) : Prog .
     return I32.max (slack2 + 2 * shrink - 100) (I32.lit (-215))
   else if slack2 > 2 * stretch + 1 then
     let extra := slack2 - 2 * stretch
-    return I32.min (extra * 2 + 100 - I32.min extra joints) (I32.lit 215)
+    return excessRatio extra joints
   else if delta > 0 then delta * 100 / stretch
   else if delta < 0 then
     let magnitude ← (0 - delta) * 100 / shrink
@@ -104,17 +107,14 @@ private def lineCost (r : Val Int32) : Prog .failure Int32 := do
   let badness ← magnitude * magnitude * magnitude / 10000
   return (10 + badness) * (10 + badness)
 
-@[mcfunction]
 private def fitness (r : Val Int32) : Prog .pure Int32 := do
   if r < -50 then return 0
   else if r <= 50 then return 1
   else if r <= 100 then return 2
   else return 3
 
-@[mcfunction]
-private def relax (s : Val (Nbt.Ref Arena))
-    (source target total delta : Val Int32) : Prog IR.Nbt.copyGrade Unit := do
-  let old ← s.cells[target].cost
+private def writeBest (s : Val (Nbt.Ref Arena))
+    (source target total delta old : Val Int32) : Prog IR.Nbt.writeGrade.handled Unit := do
   if total < old then
     (Nbt.set s ((cell target).then Cell.Nbt.cost) (.i32 total)).ignore
     (Nbt.set s ((cell target).then Cell.Nbt.previous) (.i32 source)).ignore
@@ -123,23 +123,22 @@ private def relax (s : Val (Nbt.Ref Arena))
 /-- The tighter face governs overflow, fitness and the regular-pass fit.
 The other face may have a ragged edge even in that pass. Score the actual
 glue, tracking and residual in both faces, keeping a single breakpoint plan. -/
-@[mcfunction]
 private def offer (s : Val (Nbt.Ref Arena)) (preds : Val Predecessors)
     (base targetBase slack2 other2 stretch shrink joints mode pen flagged : Val Int32) :
     Prog IR.Nbt.copyGrade Unit := do
   let delta ← (do
     if mode == 1 then return (0 : Val Int32)
     else Measures.glue slack2 stretch shrink (mode == 3) : Prog .failure Int32)
-  let r ← ratio.call slack2 delta stretch shrink joints mode
+  let r ← ratio slack2 delta stretch shrink joints mode
   let primary ← lineCost r
   let charge ← (do
     if other2 == slack2 || r == 215 then return primary
     else
       let otherDelta ← Measures.glue other2 stretch shrink (mode == 3)
-      let otherRatio ← ratio.call other2 otherDelta stretch shrink joints mode
+      let otherRatio ← ratio other2 otherDelta stretch shrink joints mode
       let secondary ← lineCost otherRatio
       (7 * primary + secondary) / 8 : Prog .failure Int32)
-  let currentFitness ← fitness.call r
+  let currentFitness ← fitness r
   let key ← (do
     if currentFitness == 0 then return preds.tight
     else if currentFitness == 1 then return preds.normal
@@ -154,67 +153,66 @@ private def offer (s : Val (Nbt.Ref Arena)) (preds : Val Predecessors)
   let penaltyCost ← (do
     if pen < 0 then return (0 - pen * pen) else return (pen * pen) : Prog .pure Int32)
   let total := baseCost + charge + penaltyCost + flagged
-  relax.call s (base + previousFitness) (targetBase + currentFitness) total delta
+  let old ← s.cells[targetBase + currentFitness].cost
+  writeBest s (base + previousFitness) (targetBase + currentFitness) total delta old
 
-@[mcfunction]
-private def scan (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
-    (preds : Val Predecessors) (tracking : Val Bool)
-    (first n base targetPhase stride width profile policy priorFlag : Val Int32) : Prog grade Unit := do
-  let rec loop (i : Val Int32) (line : Val Measures) : Prog grade Unit := do
-    if i >= n then return Val.unit
+-- Both faces have exhausted their stretch. Their ratios exceed 100, so
+-- fitness = 3 and both deltas equal stretch. The narrower face cannot
+-- improve the primary charge. Check the incumbent before scoring it.
+private def loose (s : Val (Nbt.Ref Arena))
+    (key base target extra other stretch joints penalty prior : Val Int32) : Prog IR.Nbt.copyGrade Unit := do
+  let dest := target + 3
+  let old ← s.cells[dest].cost
+  let price ← key / 4
+  let r := excessRatio extra joints
+  let primary ← lineCost r
+  let lower := price + primary + penalty * penalty
+  if lower >= old then return Val.unit
+  let extraCost ← (do
+    if other == extra || r == 215 then return (0 : Val Int32)
     else
-      Task.checkpoint
-      let next ← Measures.addBox job i (i == first) tracking line
-      let penalty ← job.boxes[i].penalty
-      let natural ← advance profile next
-      -- A plain fragment adds at least one half pixel per letter, and the
-      -- declared glue never shrinks below zero. The minimum width is monotone.
-      if natural - next.joints - 2 * next.shrink > 2 * width ||
-          (policy == 1 && natural > 2 * width) then return Val.unit
-      else
-        let stop := i + 1
-        if penalty < 10000 || stop == n then
-          -- Plain text uses the same measured hyphen at every discretionary
-          -- break. Avoid two indexed NBT reads on every candidate in that case.
-          let finished ← (do
-            if !tracking then Measures.atBreak job stop n next
-            else if stop < n && penalty == I32.lit Plain.hyphen.penalty then
-              return {next with
-                normal2 := next.normal2 + I32.lit Plain.hyphen.suffixNormal2
-                uniform2 := next.uniform2 + I32.lit Plain.hyphen.suffixUniform2}
-            else return next : Prog IR.Nbt.readGrade Measures)
-          let required ← advance profile finished
-          let slack2 := 2 * width - required
-          let hardEnd ← (do
-            if penalty <= -10000 then
-              (Nbt.readI32 job ((Job.Nbt.boxes.at i).then Box.Nbt.paragraphEnd)).getD (I32.lit 0)
-            else return (0 : Val Int32) : Prog IR.Nbt.readGrade.handled Int32)
-          let mode ← (do
-            if (stop == n || hardEnd != 0) && policy != 1 then return (3 : Val Int32)
-            else return policy : Prog .pure Int32)
-          -- Reject just this break before entering the scoring region. A later
-          -- break may fit because its predecessor's hyphen will disappear.
-          let fits := slack2 >= 0 - 2 * next.shrink - next.joints && (mode != 1 || slack2 >= 0)
-          let fills := mode != 0 || slack2 <= 2 * next.stretch + I32.max next.joints (I32.lit 1)
-          if fits && fills then
-            Task.checkpoint
-            let other2 ← (do
-              if profile == 2 then return (2 * width - I32.min finished.normal2 finished.uniform2)
-              else return slack2 : Prog .pure Int32)
-            let p ← (do
-              if stop == n || penalty <= -10000 then return (0 : Val Int32)
-              else return penalty : Prog .pure Int32)
-            let flagCost ← (do
-              if priorFlag != 0 && stop < n && hardEnd == 0 then
-                let flagged ← job.boxes[i].flagged
-                if flagged != 0 then return I32.lit Fitness.consecutiveCost
-              return (0 : Val Int32) : Prog IR.Nbt.readGrade Int32)
-            offer.call s preds base (stop * stride + targetPhase * 4)
-              slack2 other2 next.stretch next.shrink next.joints mode p flagCost
-        if penalty <= -10000 then return Val.unit
-        else loop stop next
-  let empty ← Measures.zero
-  loop first empty
+      let secondary ← lineCost (excessRatio other joints)
+      (secondary - primary) / 8 : Prog .failure Int32)
+  let pair ← (do
+    if prior != 0 && penalty > 0 then return I32.lit Fitness.consecutiveCost
+    else return (0 : Val Int32) : Prog .pure Int32)
+  let prev ← key % 4
+  writeBest s (base + prev) dest (lower + pair + extraCost) stretch old
+
+-- On a plain strict pass with the same or a larger width, dropping the first fragment
+-- cannot increase either natural advance or the available stretch. All
+-- earlier endpoints that were provably too short stay too short.
+@[value_type]
+public structure Window where
+  stop : Int32
+  line : Measures
+  deriving Oria.Object
+
+@[value_type]
+public structure Active where
+  first : Int32
+  priorFlag : Int32
+  targetOffset : Int32
+  width2 : Int32
+  preds : Predecessors
+  deriving Oria.Object
+
+private def group (job : Val (Nbt.Ref Job)) (base stride width inset a b c d : Val Int32) :
+    Prog IR.Nbt.readGrade Active := do
+  let preds ← predecessors base a b c d
+  let first ← base / stride
+  let phaseOffset ← base % stride
+  let priorFlag ← (do
+    if first == 0 then return (0 : Val Int32)
+    else
+      let flag ← job.boxes[first - 1].flagged
+      return flag : Prog IR.Nbt.readGrade Int32)
+  let last := stride - 4
+  let offset := I32.min (phaseOffset + 4) last
+  let width2 ← (do
+    if phaseOffset < last then return ((width - inset) * 2)
+    else return (width * 2) : Prog .pure Int32)
+  return {first := first, priorFlag := priorFlag, targetOffset := offset, width2 := width2, preds := preds}
 
 @[mcfunction]
 private def forward (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
@@ -222,33 +220,115 @@ private def forward (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Arena))
   let stride := phases * 4
   init.call s ((n + 1) * stride)
   let tracking ← Measures.trackingEnabled job
-  -- Feasibility, measures, flagged breaks and target phase are common to the
-  -- four previous fitness classes. Traverse the candidate lines once per group.
-  let rec loop (base farthest : Val Int32) : Prog grade Int32 := do
-    if base >= n * stride then return farthest
+  let empty ← Measures.zero
+  let reset ← (do
+    return {stop := 0, line := empty} : Prog .pure Window)
+  let zero ← (do return {tight := 0, normal := 0, loose := 0, veryLoose := 0} : Prog .pure Predecessors)
+  let idle ← (do
+    return {first := 0, priorFlag := 0, targetOffset := 0, width2 := 0,
+            preds := zero} : Prog .pure Active)
+  -- A single tail loop keeps the group and its prefix in registers. Index
+  -- -1 enters the next group. A nonnegative index extends its candidate.
+  -- All edges go strictly forward, so no group at or beyond frontier is
+  -- reachable once the outer scan catches up.
+  -- Store the final frontier once. A Unit tail loop lets Oria reuse the
+  -- activation on every edge, including when the next group is unreachable.
+  let rec loop (base frontier i : Val Int32) (g : Val Active) (line : Val Measures)
+      (skipped : Val Window) : Prog grade Unit := do
+    if i < 0 then
+      Task.checkpoint
+      if base >= n * stride || base >= frontier then
+        (Nbt.set s Arena.Nbt.frontier (.i32 frontier)).ignore
+      else
+        let a ← s.cells[base].cost
+        let b ← s.cells[base + 1].cost
+        let c ← s.cells[base + 2].cost
+        let d ← s.cells[base + 3].cost
+        if I32.min (I32.min a b) (I32.min c d) >= I32.lit Fitness.unreachable then
+          loop (base + 4) frontier (-1) g skipped.line skipped
+        else
+          let active ← group job base stride width inset a b c d
+          -- Inset phases may share a start. Keep the last reachable
+          -- prefix through empty groups, but reset on a narrower measure
+          -- or a jump of more than one box.
+          let reuse := tracking && policy == 0 && skipped.stop > active.first && g.width2 <= active.width2
+          if reuse && g.first == active.first then
+            loop base frontier skipped.stop active skipped.line skipped
+          else if reuse && g.first + 1 == active.first then
+            let outgoing ← Fragment.read (active.first - 1)
+            let head ← Fragment.read active.first
+            let tail ← Measures.dropFirst outgoing skipped.line
+            let start ← Measures.dropGlue head tail
+            let carry ← Window.Obj.Ctor.mk skipped.stop start
+            loop base frontier skipped.stop active start carry
+          else
+            let start ← Measures.zero
+            let fresh ← Window.Obj.Ctor.mk active.first start
+            loop base frontier active.first active start fresh
     else
       Task.checkpoint
-      let a ← s.cells[base].cost
-      let b ← s.cells[base + 1].cost
-      let c ← s.cells[base + 2].cost
-      let d ← s.cells[base + 3].cost
-      if I32.min (I32.min a b) (I32.min c d) < I32.lit Fitness.unreachable then
-        let preds ← predecessors base a b c d
-        let first ← base / stride
-        let phaseOffset ← base % stride
-        let phase ← phaseOffset / 4
-        let priorFlag ← (do
-          if first == 0 then return (0 : Val Int32) else
-            let flag ← job.boxes[first - 1].flagged
-            return flag : Prog IR.Nbt.readGrade Int32)
-        let nextPhase ← (do
-          if phase + 1 < phases then return (phase + 1) else return phase : Prog .pure Int32)
-        let lineWidth ← (do
-          if phase + 1 < phases then return (width - inset) else return width : Prog .pure Int32)
-        scan.call job s preds tracking first n base nextPhase stride lineWidth profile policy priorFlag
-        loop (base + 4) first
-      else loop (base + 4) farthest
-  let farthest ← loop 0 0
+      let next ← Measures.addBox job i (i == g.first) tracking line
+      let penalty := next.penalty
+      let natural ← advance profile next
+      let stop := i + 1
+      -- The minimum advance without the optional suffix is monotone.
+      if natural - next.joints - 2 * next.shrink > g.width2 ||
+          (policy == 1 && natural > g.width2) then
+        loop (base + 4) frontier (-1) g skipped.line skipped
+      else if penalty >= 10000 && stop < n then loop base frontier stop g next skipped
+      else
+        let finished ← (do
+          if !tracking then Measures.atBreak job stop n next
+          else if stop < n && penalty == I32.lit Plain.hyphen.penalty then
+            return {next with
+              normal2 := next.normal2 + I32.lit Plain.hyphen.suffixNormal2
+              uniform2 := next.uniform2 + I32.lit Plain.hyphen.suffixUniform2}
+          else return next : Prog IR.Nbt.readGrade Measures)
+        let required ← advance profile finished
+        let slack2 := g.width2 - required
+        let hardEnd ← (do
+          if penalty <= -10000 then
+            (Nbt.readI32 job ((Job.Nbt.boxes.at i).then Box.Nbt.paragraphEnd)).getD (I32.lit 0)
+          else return (0 : Val Int32) : Prog IR.Nbt.readGrade.handled Int32)
+        let mode ← (do
+          if (stop == n || hardEnd != 0) && policy != 1 then return (3 : Val Int32)
+          else return policy : Prog .pure Int32)
+        let done := penalty <= -10000 || stop == n
+        let short := mode == 0 && slack2 > 2 * next.stretch + I32.max next.joints (I32.lit 1)
+        if short || slack2 < 0 - 2 * next.shrink - next.joints || (mode == 1 && slack2 < 0) then
+          -- Remember only a contiguous prefix of short endpoints. Its measures
+          -- exclude the optional suffix, which is fixed at each endpoint.
+          if done then loop (base + 4) frontier (-1) g skipped.line skipped
+          else if tracking && short && skipped.stop == i then
+            let carry ← Window.Obj.Ctor.mk stop next
+            loop base frontier stop g next carry
+          else loop base frontier stop g next skipped
+        else
+          Task.checkpoint
+          let extra := slack2 - 2 * next.stretch
+          let target := stop * stride + g.targetOffset
+          let limit := I32.max frontier (target + 4)
+          let other2 ← (do
+            if profile == 2 then return (g.width2 - I32.min finished.normal2 finished.uniform2)
+            else return slack2 : Prog .pure Int32)
+          if mode == 2 && tracking && extra > 1 then
+            loose s g.preds.veryLoose base target extra (other2 - 2 * next.stretch)
+              next.stretch next.joints penalty g.priorFlag
+            loop base limit stop g next skipped
+          else
+            let p ← (do if done then return (0 : Val Int32) else return penalty : Prog .pure Int32)
+            let flagCost ← (do
+              if g.priorFlag != 0 && stop < n && hardEnd == 0 then
+                let flagged ← job.boxes[stop - 1].flagged
+                if flagged != 0 then return I32.lit Fitness.consecutiveCost
+              return (0 : Val Int32) : Prog IR.Nbt.readGrade Int32)
+            offer s g.preds base target slack2 other2 next.stretch next.shrink next.joints mode p flagCost
+            if done then loop (base + 4) limit (-1) g skipped.line skipped
+            else loop base limit stop g next skipped
+  loop 0 4 (-1) idle empty reset
+  let limit ← s.frontier
+  let farthest ← (limit - 4) / stride
+  if farthest < n then return (0 - (farthest + 1))
   let rec best (i selected minimum : Val Int32) : Prog grade Int32 := do
     if i >= (n + 1) * stride then return selected
     else
@@ -300,7 +380,12 @@ public def solve (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
   if n < 1 || n > I32.lit (Int32.ofNat maxBoxes) || width < 1 || width > 256 || insetLines < 0 || insetLines > 8 ||
       inset < 0 || inset >= width || profile < 0 || profile > 2 then return Bool.lit false
   else
-    let invalid ← validate.call job n
+    -- Plain.prepare checked the variable metrics when emitting each word.
+    -- Cache hits reuse only a successfully published set of fragments.
+    let source ← job.manuscript
+    let invalid ← (do
+      if source == 5 then return (-1 : Val Int32)
+      else validate.call job n : Prog _ Int32)
     if invalid >= 0 then
       (Nbt.set job Job.Nbt.failedAt (.i32 invalid)).ignore
       return Bool.lit false

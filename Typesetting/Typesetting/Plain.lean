@@ -1,6 +1,8 @@
 module
 
 public import Typesetting.Hyphenation
+import Typesetting.Fragment
+meta import Typesetting.Fragment
 public meta import Typesetting.Model
 public import Typesetting.FontMetrics
 meta import Oria
@@ -93,7 +95,8 @@ private def metricsPath : Nbt.Query := .key "metrics"
 public def invalidate := show Prog _ Unit from do
   (Data.remove cache revisionPath).ignore
   (Data.remove cache metricsPath).ignore
-  (Data.remove cache jointsPath).ignore
+  (Data.remove cache Fragment.path).ignore
+  (Data.remove cache (.key "joints")).ignore
 
 -- A pending, rejected or superseded job cannot authorize its columns for a
 -- different publication. The frozen page sequence also includes page boundaries.
@@ -104,9 +107,9 @@ public def sameSource (job : Val (Nbt.Ref Job)) := show Prog _ Bool from do
   let revision ← published.revision
   let cachedRevision ← Data.get cache (some revisionPath)
   if revision != cachedRevision then return Oria.Bool.lit false
-  let jointCount ← Data.get cache (some jointsPath)
+  let fragmentCount ← Data.get cache (some Fragment.path)
   let boxCount ← Nbt.length published Job.Nbt.boxes
-  if jointCount != boxCount then return Oria.Bool.lit false
+  if fragmentCount != boxCount then return Oria.Bool.lit false
   let source ← Nbt.snapshot job Job.Nbt.sourcePages
   let cached ← Nbt.snapshot published Job.Nbt.sourcePages
   Nbt.sameValue (Nbt.asData source) (Nbt.asData cached)
@@ -177,11 +180,10 @@ private def restore (s : Val (Nbt.Ref Scratch)) (page n : Val Int32) := show Pro
 -- ending: 1 = discretionary, 2 = an already printed hyphen.
 @[mcfunction]
 private def emitBox (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
-    (joints : Val (Nbt.Ref (Array Int32))) (letters first stop before ending offset : Val Int32) :
+    (words : Val (Nbt.Ref (Array Int32))) (letters first stop before ending offset : Val Int32) :
     Prog IR.Nbt.copyGrade Bool := do
   let index ← Nbt.length job Job.Nbt.boxes
   if index >= I32.lit (Int32.ofNat maxBoxes) then return ← failAt job 2 (offset + first)
-  Nbt.append joints .root (.i32 (I32.max (I32.lit 0) (letters - 1)))
   if ending == 1 then Nbt.append job Job.Nbt.boxes (.literal hyphen)
   else Nbt.append job Job.Nbt.boxes (.literal {spans := #[{}]})
   let b := Job.Nbt.boxes.at index
@@ -189,6 +191,15 @@ private def emitBox (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
   let n0 ← s.metrics.normal[first]
   let u ← s.metrics.uniform[stop]
   let u0 ← s.metrics.uniform[first]
+  let pairs := I32.max (I32.lit 0) (letters - 1)
+  -- Plain glue, suffixes and penalties are fixed by this tokenizer. Check
+  -- the variable widths once, before packing. Defer the first bad box until
+  -- after tokenization to preserve the priority of source errors.
+  if n - n0 > 512 || u - u0 > 512 || pairs > 512 then
+    let invalid ← job.failedAt
+    if invalid < 0 then (Nbt.set job Job.Nbt.failedAt (.i32 index)).ignore
+    Nbt.append words .root (.i32 0)
+  else Nbt.append words .root (.i32 (Fragment.pack (n-n0) (u-u0) pairs before ending))
   (Nbt.set job (b.then Box.Nbt.normal2) (.i32 (n-n0))).ignore
   (Nbt.set job (b.then Box.Nbt.uniform2) (.i32 (u-u0))).ignore
   (Nbt.sliceString job ((b.then (Box.Nbt.spans.at 0)).then Span.Nbt.text)
@@ -205,7 +216,7 @@ private def emitBox (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
   return Oria.Bool.lit true
 
 @[mcfunction]
-private def endParagraph (job : Val (Nbt.Ref Job)) (joints : Val (Nbt.Ref (Array Int32)))
+private def endParagraph (job : Val (Nbt.Ref Job)) (words : Val (Nbt.Ref (Array Int32)))
     (offset : Val Int32) : Prog IR.Nbt.copyGrade Bool := do
   let n ← Nbt.length job Job.Nbt.boxes
   let previous ← (do
@@ -213,10 +224,11 @@ private def endParagraph (job : Val (Nbt.Ref Job)) (joints : Val (Nbt.Ref (Array
     : Prog IR.Nbt.readGrade Int32)
   if previous != 0 then
     if n >= I32.lit (Int32.ofNat maxBoxes) then return ← failAt job 2 offset
-    Nbt.append joints .root (.i32 0)
+    Nbt.append words .root (.i32 (I32.lit Fragment.hard))
     Nbt.append job Job.Nbt.boxes (.literal {spans := #[{}], paragraphEnd := 1, penalty := -10000})
   else
     let b := Job.Nbt.boxes.at (n-1)
+    Fragment.setEnding words (I32.lit Fragment.hard)
     (Nbt.set job (b.then Box.Nbt.paragraphEnd) (.i32 1)).ignore
     (Nbt.set job (b.then Box.Nbt.flagged) (.i32 0)).ignore
     (Nbt.set job (b.then Box.Nbt.penalty) (.i32 (-10000))).ignore
@@ -224,14 +236,14 @@ private def endParagraph (job : Val (Nbt.Ref Job)) (joints : Val (Nbt.Ref (Array
 
 @[mcfunction]
 private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
-    (map : Val (Nbt.Ref Hyphenation.Breaks)) (joints : Val (Nbt.Ref (Array Int32)))
+    (map : Val (Nbt.Ref Hyphenation.Breaks)) (words : Val (Nbt.Ref (Array Int32)))
     (n offset initialGlue : Val Int32) : Prog grade Bool := do
   -- Only the initial alphabetic run of a fragment is trackable. Once a
   -- punctuation mark or other non-letter occurs, freeze the prefix length.
   let rec scan (i start before prior letters : Val Int32) : Prog grade Bool := do
     if i >= n then
       if start < 0 then return Oria.Bool.lit true
-      else emitBox.call job s joints letters start n before 0 offset
+      else emitBox.call job s words letters start n before 0 offset
     else
       Task.checkpoint
       let kind ← s.metrics.kinds[i]
@@ -240,11 +252,12 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
         if letter == 0 then return (0 : Val Int32) else return 1 : Prog .pure Int32)
       if kind == 6 || kind == 7 || kind == 8 then
         if start >= 0 then
-          let ok ← emitBox.call job s joints letters start i before 0 offset
+          let ok ← emitBox.call job s words letters start i before 0 offset
           if !ok then return Oria.Bool.lit false
         if kind == 7 || kind == 8 then
           if !(kind == 7 && prior == 8) then
-            let ok ← endParagraph.call job joints (offset+i)
+            Task.checkpoint
+            let ok ← endParagraph.call job words (offset+i)
             if !ok then return Oria.Bool.lit false
           scan (i+1) (-1) 0 kind 0
         else if start >= 0 then scan (i+1) (-1) 1 kind 0
@@ -257,7 +270,7 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
               let next ← s.metrics.kinds[i+1]
               if next < 6 then return (1 : Val Int32) else return 0
             else return 0 : Prog IR.Nbt.readGrade Int32)
-          let ok ← emitBox.call job s joints letters start i before suffix offset
+          let ok ← emitBox.call job s words letters start i before suffix offset
           if !ok then return Oria.Bool.lit false
           scan (i+1) (-1) 0 kind 0
       else if start < 0 then scan (i+1) i before kind initial
@@ -270,7 +283,7 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
           let ending ← (do
             if prior == 10 then return (2 : Val Int32)
             else if odd != 0 then return (1 : Val Int32) else return 0 : Prog .pure Int32)
-          let ok ← emitBox.call job s joints letters start i before ending offset
+          let ok ← emitBox.call job s words letters start i before ending offset
           if !ok then return Oria.Bool.lit false
           let glue ← (do if joint then return (2 : Val Int32) else return 0 : Prog .pure Int32)
           scan (i+1) i glue kind initial
@@ -281,7 +294,8 @@ private def tokenize (job : Val (Nbt.Ref Job)) (s : Val (Nbt.Ref Scratch))
 -- A writable book's physical page can end in the middle of a paragraph. Join
 -- pages at a word space or a CJK joint, respecting punctuation on either side.
 @[mcfunction]
-private def pageGlue (job : Val (Nbt.Ref Job)) (prior first : Val Int32) : Prog IR.Nbt.copyGrade Int32 := do
+private def pageGlue (job : Val (Nbt.Ref Job)) (words : Val (Nbt.Ref (Array Int32)))
+    (prior first : Val Int32) : Prog IR.Nbt.copyGrade Int32 := do
   let count ← Nbt.length job Job.Nbt.boxes
   if count == 0 || prior < 0 || first < 0 || prior == 7 || prior == 8 || first == 7 || first == 8 then
     return 0
@@ -290,6 +304,7 @@ private def pageGlue (job : Val (Nbt.Ref Job)) (prior first : Val Int32) : Prog 
   if hard != 0 then return 0
   if prior == 6 || first == 6 then return 1
   if prior == 2 || prior == 4 || first == 3 || first == 5 then
+    Fragment.setEnding words (I32.lit Fragment.forbidden)
     (Nbt.set job (last.then Box.Nbt.penalty) (.i32 10000)).ignore
     return 0
   if (prior >= 1 && prior <= 3) || (first >= 1 && first <= 3) then return 2
@@ -300,9 +315,10 @@ native substring operations. The font matcher takes a native compound snapshot, 
 @[mcfunction]
 private def build (job : Val (Nbt.Ref Job)) (reuse : Val Bool) : Prog grade Bool := do
   (Nbt.clear job Job.Nbt.boxes).ignore
+  (Nbt.set job Job.Nbt.failedAt (.i32 (-1))).ignore
   let count ← Nbt.length job Job.Nbt.sourcePages
   let language ← job.hyphenation
-  let joints ← Nbt.alloc (#[] : Array Int32)
+  let words ← Nbt.alloc (#[] : Array Int32)
   let columns ← Nbt.alloc (#[] : Array Metrics)
   let rec page (i offset ink prior : Val Int32) : Prog grade Bool := do
     if i >= count then
@@ -330,8 +346,8 @@ private def build (job : Val (Nbt.Ref Job)) (reuse : Val Bool) : Prog grade Bool
         if n > 0 then Nbt.readI32 s (Scratch.Nbt.metrics.then (Metrics.Nbt.kinds.at 0))
         else return (-1 : Val Int32) : Prog IR.Nbt.readGrade Int32)
       let initialGlue ← (do
-        if i == 0 then return (0 : Val Int32) else pageGlue.call job prior first : Prog IR.Nbt.copyGrade Int32)
-      let donePage ← tokenize.call job s breaks joints n offset initialGlue
+        if i == 0 then return (0 : Val Int32) else pageGlue.call job words prior first : Prog IR.Nbt.copyGrade Int32)
+      let donePage ← tokenize.call job s breaks words n offset initialGlue
       if !donePage then return Oria.Bool.lit false
       let seen ← s.ink
       let tail ← (do
@@ -340,11 +356,13 @@ private def build (job : Val (Nbt.Ref Job)) (reuse : Val Bool) : Prog grade Bool
       page (i+1) (offset+n+1) (ink+seen) tail
   let valid ← page 0 0 0 (-1)
   if valid then
+    let invalid ← job.failedAt
+    if invalid >= 0 then return Oria.Bool.lit false
     -- A new dictionary can change the fragment boundaries without changing
     -- the page metrics. Revoke the old stamp before replacing either vector.
     (Data.remove cache revisionPath).ignore
     if !reuse then (Nbt.store columns .root cache metricsPath).ignore
-    (Nbt.store joints .root cache jointsPath).ignore
+    (Nbt.store words .root cache Fragment.path).ignore
   return valid
 
 @[mcfunction]

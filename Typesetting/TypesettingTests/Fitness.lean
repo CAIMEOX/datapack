@@ -17,6 +17,36 @@ public abbrev bound : Int := (maxBoxes : Int) * 2017009
 
 public abbrev lineCost (r : Int) : Int := Int.ofNat ((10 + r.natAbs ^ 3 / 10000) ^ 2)
 
+/-- For a fixed endpoint and measure, removing ink, glue and letter pairs
+cannot rescue a short candidate. The advances already include the same
+conditional suffix, even if the wider face changes. -/
+public theorem stays_short (n u stretch joints n' u' stretch' joints' width2 : Int)
+    (inkN : n' ≤ n) (inkU : u' ≤ u) (glue : stretch' ≤ stretch) (pairs : joints' ≤ joints)
+    (short : width2 - max n u - 2 * stretch > max joints 1) :
+    width2 - max n' u' - 2 * stretch' > max joints' 1 := by
+  omega
+
+@[expose] public def excess (x joints : Int) : Int := min (2 * x + 100 - min x joints) 215
+
+/-- Once both faces exhaust their stretch, their fitness class is 3.
+The cheaper face's cost bounds the joint charge from below. The extra
+charge is exactly the truncated difference, even when either ratio caps. -/
+public theorem loose_bound (x y joints : Int) (over : 1 < x) (order : x ≤ y) :
+    let a := excess x joints
+    let b := excess y joints
+    let charge := (7 * lineCost a + lineCost b) / 8
+    100 < a ∧ a ≤ b ∧ b ≤ 215 ∧ lineCost a ≤ charge ∧
+      charge = lineCost a + (lineCost b - lineCost a) / 8 := by
+  have ratios : 100 < excess x joints ∧ excess x joints ≤ excess y joints ∧
+      excess y joints ≤ 215 := by unfold excess; omega
+  have abs : (excess x joints).natAbs ≤ (excess y joints).natAbs := by omega
+  have bad : (excess x joints).natAbs ^ 3 / 10000 ≤ (excess y joints).natAbs ^ 3 / 10000 :=
+    Nat.div_le_div_right (Nat.pow_le_pow_left abs 3)
+  have mono : lineCost (excess x joints) ≤ lineCost (excess y joints) :=
+    Int.ofNat_le.mpr (Nat.pow_le_pow_left (Nat.add_le_add_left bad 10) 2)
+  dsimp only
+  omega
+
 private theorem line_bound (r : Int) (ratio : r.natAbs ≤ 215) : 0 ≤ lineCost r ∧ lineCost r ≤ 1006009 := by
   have bad : r.natAbs ^ 3 / 10000 ≤ 993 := by
     have cube := Nat.pow_le_pow_left ratio 3

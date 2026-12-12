@@ -86,10 +86,8 @@ namespace Plain
   {spans := #[{}], penalty := 50, flagged := 1, suffix := #[{text := "-"}],
     suffixNormal2 := Int32.ofNat w.1, suffixUniform2 := Int32.ofNat w.2.2.1}
 
--- Disposable per-fragment letter counts live beside the measured page cache.
--- Keep them out of the persisted author box and publication schemas.
+-- The temporary cache stays outside the persisted author and publication schemas.
 @[expose] public def cache : Oria.Std.Command.Arg.DataTarget := .storage "typesetting:cache"
-@[expose] public def jointsPath : Nbt.Query := .key "joints"
 
 end Plain
 
