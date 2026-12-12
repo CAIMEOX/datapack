@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: CAIMEOX/OpenOria
-          ref: 7e063c1a18ded932e25d12e6bd5fe62f78d0a02e
+          ref: 124b2f09d9e6aee3611686e6fbbe4240619642d7
           path: oria
           persist-credentials: false
 
