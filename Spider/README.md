@@ -1,6 +1,6 @@
 # Spider
 
-Procedural walkers for Minecraft Java 26.3, built with Oria. The datapack includes its collision geometry, inverse kinematics, gait controller, rider controls and block-display models. Install the single [Spider.game.zip](.lake/build/datapack-zips/Spider/Spider.game.zip) in a world's `datapacks` directory and run `/reload`. All commands below use vanilla functions.
+Procedural walkers for Minecraft Java 26.3, built with Oria. The datapack includes its collision geometry, inverse kinematics, gait controller, rider controls and block-display models. Install [Spider.game.zip](https://github.com/CAIMEOX/datapack/releases) in a world's `datapacks` directory and run `/reload`. All commands below use vanilla functions.
 
 Stand on an open patch of level ground and run `/function spider:spawn_octopod` for the legs-only spider or `/function spider:spawn` for the robot. The walker appears four blocks ahead and follows the nearest player. Step to one side to watch it turn and replant its feet. Use `/function spider:ride` nearby, steer with the movement keys and look around to turn. Sneak to dismount.
 
