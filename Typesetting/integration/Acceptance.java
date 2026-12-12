@@ -156,6 +156,9 @@ public final class Acceptance {
             new Sample("cold75", 75, 0, 2, 0, lorem),
             new Sample("warm192", 192, 0, 2, 0, lorem),
             new Sample("uniform", 114, 1, 2, 0, lorem),
+            new Sample("uniform75", 75, 1, 2, 0, lorem),
+            new Sample("shared114", 114, 2, 2, 0, lorem),
+            new Sample("shared75", 75, 2, 2, 0, lorem),
             new Sample("shaped", 114, 2, 2, 3, lorem),
             new Sample("short", 114, 0, 2, 0, "A short text."));
         var sequence = test.startSequence();
@@ -221,7 +224,7 @@ public final class Acceptance {
         command(test, null, "function solver_test:test");
         test.succeedWhen(() -> {
             var checks = storage(test, "solver_test:results").getListOrEmpty("checks");
-            test.assertTrue(checks.size() == 7, "Expected seven solver results, found " + checks);
+            test.assertTrue(checks.size() == 9, "Expected nine solver results, found " + checks);
             for (int i = 0; i < checks.size(); i++) {
                 test.assertTrue(checks.getIntOr(i, 0) == 1, "Solver fixture " + i + " failed: " + checks);
             }
@@ -280,6 +283,24 @@ public final class Acceptance {
         return ready(test, requested);
     }
 
+    private static int tracking2(GameTestHelper test, CompoundTag row, boolean forced) {
+        var spans = row.getListOrEmpty("extra");
+        int total = 0;
+        for (int j = 0; j < spans.size(); j++) {
+            var span = spans.getCompoundOrEmpty(j);
+            if (!span.getStringOr("font", "").equals("typesetting:tracking")) continue;
+            var text = span.getStringOr("text", "");
+            int code = text.length() == 1 ? text.charAt(0) - 0xe030 : -1;
+            String prev = spans.getCompoundOrEmpty(j - 1).getStringOr("text", "");
+            String next = spans.getCompoundOrEmpty(j + 1).getStringOr("text", "");
+            test.assertTrue(code >= 0 && code <= 8 && code != 4 && j > 0 && !prev.isEmpty() && !next.isEmpty()
+                && Character.isLetter(prev.charAt(prev.length() - 1)) && Character.isLetter(next.charAt(0)),
+                "Tracking must be a single half-step between letters");
+            total += (forced ? code % 3 : code / 3) - 1;
+        }
+        return total;
+    }
+
     private static List<Integer> checkLines(GameTestHelper test, CompoundTag result) {
         var boxes = result.getListOrEmpty("boxes");
         var lines = result.getListOrEmpty("lines");
@@ -326,7 +347,8 @@ public final class Acceptance {
                 case 1 -> uniform;
                 default -> Math.max(normal, uniform);
             };
-            test.assertTrue(delta >= -shrink && delta <= stretch && (measured + 1) / 2 + delta <= width - indent,
+            int tracking = tracking2(test, rendered.getCompoundOrEmpty(i), profile == 1 || (profile == 2 && uniform > normal));
+            test.assertTrue(delta >= -shrink && delta <= stretch && measured + 2 * delta + tracking <= 2 * (width - indent),
                 "Line " + i + " exceeds the declared elasticity or width");
             if (result.getIntOr("centered", 0) != 0) {
                 test.assertTrue(delta == 0, "Centered line adjusted the natural glue");
@@ -494,7 +516,8 @@ public final class Acceptance {
             "Lost text or inserted a permanent hyphen");
         test.assertTrue(boxes.size() > 69 && job.getIntOr("manuscript", -1) == 5, "Missing automatic discretionary breaks");
         checkLines(test, job);
-        int width = job.getIntOr("width", 0), full = 0, maxGap = 0, gapSum = 0;
+        int width = job.getIntOr("width", 0), full = 0, streak = 0, longest = 0, hyphens = 0;
+        double maxGap = 0, gapSum = 0;
         for (int i = 0; i < rows.size() - 1; i++) {
             var row = rows.getCompoundOrEmpty(i);
             int stop = row.getIntOr("stop", -1), first = row.getIntOr("first", -1);
@@ -503,16 +526,23 @@ public final class Acceptance {
                 var b = boxes.getCompoundOrEmpty(j);
                 body2 += b.getIntOr("normal2", -1) + (j > first ? 2 * b.getIntOr("gap", 0) : 0);
             }
-            int gap = width - (body2 + 1) / 2;
+            body2 += tracking2(test, job.getListOrEmpty("rendered").getCompoundOrEmpty(i), false);
+            if (boxes.getCompoundOrEmpty(stop - 1).getIntOr("flagged", 0) != 0) {
+                hyphens++;
+                longest = Math.max(longest, ++streak);
+            } else streak = 0;
+            double gap = width - body2 / 2.0;
             if (gap == 0) full++;
             maxGap = Math.max(maxGap, gap);
             gapSum += gap;
         }
         int bodyRows = rows.size() - 1;
-        System.out.printf("TYPESETTING Lorem %d px: %d boxes, %d rows, %d/%d full, total right gap %d px, max %d px%n",
-            width, boxes.size(), rows.size(), full, bodyRows, gapSum, maxGap);
-        test.assertTrue(width == 114 ? full == bodyRows : full * 3 >= bodyRows * 2 && gapSum <= 3 * bodyRows,
+        System.out.printf("TYPESETTING Lorem %d px: %d boxes, %d rows, %d/%d full, total right gap %.1f px, "
+            + "max %.1f px, %d hyphens, longest run %d%n",
+            width, boxes.size(), rows.size(), full, bodyRows, gapSum, maxGap, hyphens, longest);
+        test.assertTrue(width == 114 ? full == bodyRows : full * 5 >= bodyRows * 4 && gapSum <= 20 && maxGap <= 10,
             "Visible right margin regressed at " + width + " px");
+        test.assertTrue(longest <= 2 && hyphens <= 10, "Excessive hyphenation at " + width + " px");
     }
 
     private static void press(GameTestHelper test) {

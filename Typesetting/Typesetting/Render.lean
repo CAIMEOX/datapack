@@ -53,9 +53,10 @@ private def addAdvance (job : Val (Nbt.Ref Job)) (row normal uniform : Val Int32
 
 -- Measure just the selected boxes, including a suffix only at a taken break.
 @[mcfunction]
-private def measures (job : Val (Nbt.Ref Job)) (first stop n : Val Int32) := show Prog _ Measures from do
+private def measures (job : Val (Nbt.Ref Job)) (first stop n : Val Int32)
+    (tracking : Val Bool) := show Prog _ Measures from do
   let empty ← Measures.zero
-  let line ← Task.foldRange first stop empty fun i line => Measures.addBox job i (i == first) line
+  let line ← Task.foldRange first stop empty fun i line => Measures.addBox job i (i == first) tracking line
   Measures.atBreak job stop n line
 
 private def addGap (job : Val (Nbt.Ref Job)) (row natural pixels : Val Int32) :
@@ -71,14 +72,61 @@ private def addGap (job : Val (Nbt.Ref Job)) (row natural pixels : Val Int32) :
       if pixels > 0 then
         Nbt.appendFrom job (extra row) spacing (Nbt.Access.root.at pixels)).weaken
 
-/-- The centered host will paint both margins itself. Justify internal lines
-with their declared glue and leave excess slack (and terminal slack) at the end. -/
+-- One glyph encodes the pair of half-step changes. The active provider
+-- selects the row (normal) or column (uniform) of this 3×3 table.
+private def trackingGlyph (text : String) : Span := {text, font := "typesetting:tracking"}
+
 @[mcfunction]
-private def fittedDelta (width advance2 stretch : Val Int32) (last : Val Bool) : Prog .failure Int32 := do
-  let pixels ← Measures.ceilPixels advance2
-  let slack := width - pixels
-  if last && slack > 0 then return 0
-  else return I32.min slack stretch
+private def addTracking (job : Val (Nbt.Ref Job)) (row normal uniform : Val Int32) :
+    Prog IR.Nbt.writeGrade Unit := do
+  let code := (normal + 1) * 3 + uniform + 1
+  if code == 0 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE030"))
+  else if code == 1 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE031"))
+  else if code == 2 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE032"))
+  else if code == 3 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE033"))
+  else if code == 5 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE035"))
+  else if code == 6 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE036"))
+  else if code == 7 then Nbt.append job (extra row) (.literal (trackingGlyph "\uE037"))
+  else Nbt.append job (extra row) (.literal (trackingGlyph "\uE038"))
+
+-- The plain tokenizer certifies an alphabetic prefix of the single literal
+-- span. Split that span only where the cumulative adjustment actually changes.
+@[mcfunction]
+private def trackedBox (job : Val (Nbt.Ref Job)) (row i offset total tn tu : Val Int32) :
+    Prog grade Int32 := do
+  let count ← Measures.jointCount i
+  if count == 0 then
+    (Nbt.appendAll job (extra row) job (spans i)).ignore
+    return offset
+  let source := ((spans i).at 0).then Span.Nbt.text
+  let dest := ((extra row).at (-1)).then Span.Nbt.text
+  let half ← total / 2
+  let rec scan (j start prevN prevU : Val Int32) : Prog grade Unit := do
+    Task.checkpoint
+    if j > count then
+      Nbt.append job (extra row) (.literal ({} : Span))
+      Nbt.sliceString job dest job source (.from start)
+    else
+      let pn ← ((offset + j) * tn + half) / total
+      let pu ← ((offset + j) * tu + half) / total
+      if pn == prevN && pu == prevU then scan (j + 1) start pn pu
+      else
+        Nbt.append job (extra row) (.literal ({} : Span))
+        Nbt.sliceString job dest job source (.between start j)
+        addTracking.call job row (pn - prevN) (pu - prevU)
+        scan (j + 1) j pn pu
+  let n0 ← (offset * tn + half) / total
+  let u0 ← (offset * tu + half) / total
+  scan 1 0 n0 u0
+  return offset + count
+
+-- Avoid a suspending call for whole runs on lines that need no tracking.
+private def addBox (job : Val (Nbt.Ref Job)) (row i offset total tn tu : Val Int32) :
+    Prog grade Int32 := do
+  if tn == 0 && tu == 0 then
+    (Nbt.appendAll job (extra row) job (spans i)).ignore
+    return offset
+  else trackedBox.call job row i offset total tn tu
 
 -- Round cumulative shares so the differences sum to the signed line delta.
 @[mcfunction]
@@ -101,29 +149,42 @@ private def line (job : Val (Nbt.Ref Job)) (row boxCount profile target : Val In
   let width ← job.lines[row].width
   let framed := target == 0 || target == 2
   let shared := target <= 2 && profile == 2
+  let tracking ← Measures.trackingEnabled job
   let m ← (do
-    if framed || shared || delta != 0 then measures.call job start stop boxCount
+    if framed || shared || tracking || delta != 0 then measures.call job start stop boxCount tracking
     else Measures.zero : Prog _ Measures)
   let hard ← (Nbt.readI32 job ((Job.Nbt.boxes.at (stop-1)).then Box.Nbt.paragraphEnd)).getD (I32.lit 0)
   let last := stop == boxCount || hard == 1
+  -- Pinned faces use the same pair of adjustments under both client settings.
+  let n ← (do if profile == 1 then return m.uniform2 else return m.normal2 : Prog .pure Int32)
+  let u ← (do if profile == 0 then return m.normal2 else return m.uniform2 : Prog .pure Int32)
+  let sn := 2 * width - n
+  let su := 2 * width - u
   let dn ← (do
-    if shared then fittedDelta.call width m.normal2 m.stretch last else return delta : Prog .failure Int32)
+    if shared then Measures.glue sn m.stretch m.shrink last else return delta : Prog .failure Int32)
   let du ← (do
-    if shared then fittedDelta.call width m.uniform2 m.stretch last else return delta : Prog .failure Int32)
+    if shared then Measures.glue su m.stretch m.shrink last else return delta : Prog .failure Int32)
 
+  let tn ← Measures.tracking sn dn m.joints last
+  let tu ← Measures.tracking su du m.joints last
   Nbt.append job Job.Nbt.rendered (.literal ({} : TextLine))
-  (Nbt.appendAll job (extra row) job (spans start)).ignore
-  let rec scan (i plus minus prevN prevU : Val Int32) : Prog grade Unit := do
+  let used ← addBox job row start 0 m.joints tn tu
+  let rec scan (i plus minus prevN prevU offset : Val Int32) : Prog grade Unit := do
     if i >= stop then return Val.unit
     else
       Task.checkpoint
       let gap ← job.boxes[i].gap
       if dn == 0 && du == 0 then
         addGap job row gap gap
-        (Nbt.appendAll job (extra row) job (spans i)).ignore
-        scan (i + 1) plus minus prevN prevU
+        let next ← addBox job row i offset m.joints tn tu
+        scan (i + 1) plus minus prevN prevU next
       else
         let s ← job.boxes[i].stretch
+        if gap == 0 && s == 0 then
+          -- No glue between two fragments of the same word. Validation
+          -- guarantees zero shrink whenever the natural gap is zero.
+          let next ← addBox job row i offset m.joints tn tu
+          return ← scan (i + 1) plus minus prevN prevU next
         let h ← job.boxes[i].shrink
         let pn ← share.call dn (plus + s) (minus + h) m.stretch m.shrink
         let pu ← (do
@@ -133,17 +194,14 @@ private def line (job : Val (Nbt.Ref Job)) (row boxCount profile target : Val In
         let common := I32.min gn gu
         addGap job row gap common
         if gn != gu then addAdvance job row (2 * (gn - common)) (2 * (gu - common)) "typesetting:profile_space"
-        (Nbt.appendAll job (extra row) job (spans i)).ignore
-        scan (i + 1) (plus + s) (minus + h) pn pu
-  scan (start + 1) 0 0 0 0
+        let next ← addBox job row i offset m.joints tn tu
+        scan (i + 1) (plus + s) (minus + h) pn pu next
+  scan (start + 1) 0 0 0 0 used
   if stop < boxCount then
     (Nbt.appendAll job (extra row) job (suffix (stop - 1))).ignore
   if framed then
-    -- S is the exact rendered advance, after glue and the conditional suffix.
-    -- A pinned face uses the same S on both clients. Shared runs keep both S values.
-    let n ← (do if profile == 1 then return m.uniform2 else return m.normal2 : Prog .pure Int32)
-    let u ← (do if profile == 0 then return m.normal2 else return m.uniform2 : Prog .pure Int32)
-    addAdvance job row (2 * width - n - 2 * dn) (2 * width - u - 2 * du) "typesetting:line_end"
+    -- The frame receives only the remainder after visible adjustments.
+    addAdvance job row (sn - 2 * dn - tn) (su - 2 * du - tu) "typesetting:line_end"
 
 /-- Pin inherited/default runs to the face used by a single-profile solve. Comparing via
 native changed-value success also recognizes an omitted font on a custom literal span. -/

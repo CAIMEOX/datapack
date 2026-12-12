@@ -10,6 +10,7 @@ open Oria
 -- the largest fitness penalty both fit after scaling (see TypesettingTests.Fitness).
 public abbrev unreachable : Int32 := 520000000
 public abbrev jumpCost : Int32 := 1000
+public abbrev consecutiveCost : Int32 := 10000
 
 @[expose] public def pack (cost : Val Int32) (previous : Fin 4) : Val Int32 :=
   I32.add (I32.mul cost (I32.lit 4)) (I32.lit (Int32.ofNat previous.val))

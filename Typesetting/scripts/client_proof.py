@@ -77,8 +77,11 @@ def main():
     receipt = output / "receipt.json"
     screenshots = [output / "screenshots" / f"typesetting-{name}.png"
                    for name in ("wall", "menu", "dialog", "english-114", "english-192",
-                                "plain-editor", "lorem-114", "lorem-75", "lorem-last", "lorem-book")]
-    if (result.returncode or not receipt.is_file() or not (output / "font-cases.json").is_file()
+                                "plain-editor", "lorem-114", "lorem-75", "lorem-last", "lorem-book",
+                                "lorem-uniform-114", "lorem-uniform-75",
+                                "lorem-shared-normal-75", "lorem-shared-forced-75",
+                                "lorem-shared-normal-114", "lorem-shared-forced-114")]
+    if (result.returncode or not (output / "lorem.json").is_file() or not receipt.is_file() or not (output / "font-cases.json").is_file()
             or not all(path.is_file() for path in screenshots)):
         raise SystemExit(f"Client acceptance failed. See {log}")
     print(receipt.read_text())

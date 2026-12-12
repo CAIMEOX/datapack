@@ -13,33 +13,39 @@ open Oria Oria.Verification Typesetting.Fitness
 -- the incoming class. The class is the low-order index in the original table.
 public abbrev limit : Int := unreachable.toInt
 public abbrev jump : Int := jumpCost.toInt
-public abbrev bound : Int := (maxBoxes : Int) * 2008009
+public abbrev bound : Int := (maxBoxes : Int) * 2017009
 
-/-- The solver clamps the absolute percentage to 215, validates finite penalties
-and applies at most one fitness jump and one consecutive-hyphen charge. -/
-public theorem edge_bound (r p adjacency flags : Int) (ratio : r.natAbs ≤ 215)
-    (penalty : p.natAbs ≤ 1000) (adj : 0 ≤ adjacency ∧ adjacency ≤ jump)
-    (flag : 0 ≤ flags ∧ flags ≤ 1000) :
-    let badness := r.natAbs ^ 3 / 10000
-    let signed := if p < 0 then -(p * p) else p * p
-    (Int.ofNat ((10 + badness) ^ 2) + signed + adjacency + flags).natAbs ≤ 2008009 := by
+public abbrev lineCost (r : Int) : Int := Int.ofNat ((10 + r.natAbs ^ 3 / 10000) ^ 2)
+
+private theorem line_bound (r : Int) (ratio : r.natAbs ≤ 215) : 0 ≤ lineCost r ∧ lineCost r ≤ 1006009 := by
   have bad : r.natAbs ^ 3 / 10000 ≤ 993 := by
     have cube := Nat.pow_le_pow_left ratio 3
     omega
   have line := Nat.pow_le_pow_left (Nat.add_le_add_left bad 10) 2
+  exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr line⟩
+
+/-- The narrower face contributes one eighth of the joint demerits.
+A pinned face uses the same ratio twice, leaving the original charge unchanged. -/
+public theorem edge_bound (r other p adjacency flags : Int)
+    (ratio : r.natAbs ≤ 215) (second : other.natAbs ≤ 215)
+    (penalty : p.natAbs ≤ 1000) (adj : 0 ≤ adjacency ∧ adjacency ≤ jump)
+    (flag : 0 ≤ flags ∧ flags ≤ consecutiveCost.toInt) :
+    let line := (7 * lineCost r + lineCost other) / 8
+    let signed := if p < 0 then -(p * p) else p * p
+    (line + signed + adjacency + flags).natAbs ≤ 2017009 := by
+  have a := line_bound r ratio
+  have b := line_bound other second
   have square := Nat.mul_le_mul penalty penalty
+  have sq : (p * p).natAbs ≤ 1000000 := by rw [Int.natAbs_mul]; exact square
   have fee : jump = 1000 := by decide
+  have pair : consecutiveCost.toInt = 10000 := by decide
   dsimp only
-  refine Nat.le_trans (Int.natAbs_add_le _ _) ?_
-  refine Nat.le_trans (Nat.add_le_add_right (Int.natAbs_add_le _ _) _) ?_
-  refine Nat.le_trans (Nat.add_le_add_right (Nat.add_le_add_right (Int.natAbs_add_le _ _) _) _) ?_
-  have absNat (n : Nat) : (Int.ofNat n).natAbs = n := rfl
-  split <;> simp only [Int.natAbs_neg, Int.natAbs_mul, absNat] <;> omega
+  split <;> omega
 
 /-- Every reachable path fits the cost interval required by the packed comparison. -/
 public theorem path_bound (charges : List Int) (length : charges.length ≤ maxBoxes)
-    (edges : ∀ c ∈ charges, c.natAbs ≤ 2008009) : -bound ≤ charges.sum ∧ charges.sum ≤ bound := by
-  have h : charges.sum.natAbs ≤ charges.length * 2008009 := by
+    (edges : ∀ c ∈ charges, c.natAbs ≤ 2017009) : -bound ≤ charges.sum ∧ charges.sum ≤ bound := by
+  have h : charges.sum.natAbs ≤ charges.length * 2017009 := by
     clear length
     induction charges with
     | nil => simp
@@ -78,12 +84,12 @@ public structure Cell where
   min (min (key g k 0) (key g k 1)) (min (key g k 2) (key g k 3))
 
 private theorem bounds (g : Group) (k f : Fin 4) :
-    -515000000 ≤ price g k f ∧ price g k f ≤ 520001000 ∧
+    -517000000 ≤ price g k f ∧ price g k f ≤ 520001000 ∧
     (price g k f < limit ↔ g.cost f < limit) := by
   have h := g.valid f
   have inf : limit = 520000000 := by decide
   have penalty : jump = 1000 := by decide
-  have size : bound = 514050304 := by decide
+  have size : bound = 516354304 := by decide
   unfold price surcharge
   split
   · split <;> omega
@@ -157,13 +163,13 @@ public theorem merge_eq (g : Group) (e : Edge) (old : Cell) :
 -- The old table used 10^9 for an unreachable cell. Under the solver bounds,
 -- every live price plus the remaining edge charge beats either encoding.
 public theorem sentinel (g : Group) (e : Edge) (f : Fin 4) (live : g.cost f < limit)
-    (charge : e.charge.natAbs ≤ 2008009) :
+    (charge : e.charge.natAbs ≤ 2017009) :
     let total := price g e.fitness f + e.charge
     (-2 ^ 31 ≤ total) ∧ total < limit ∧ limit < 1000000000 ∧ total < 2 ^ 31 := by
   have h := g.valid f
   have inf : limit = 520000000 := by decide
   have fee : jump = 1000 := by decide
-  have size : bound = 514050304 := by decide
+  have size : bound = 516354304 := by decide
   dsimp only [price, surcharge]
   split
   · split <;> omega

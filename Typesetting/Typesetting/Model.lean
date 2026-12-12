@@ -2,6 +2,7 @@ module
 
 public import Oria
 public import Oria.Datapack
+public import Typesetting.FontMetrics
 
 namespace Typesetting
 
@@ -74,6 +75,23 @@ public structure Job where
 @[expose] public def grade : Grade :=
   ⟨Req.none, Eff.world ||| Eff.scoreboardRead ||| Eff.scoreboardWrite ||| Eff.random ||| Eff.failure |||
     Eff.suspend ||| Eff.memoryRead ||| Eff.memoryWrite⟩
+
+namespace Plain
+
+-- Plain input has exactly one conditional suffix. The tokenizer and the
+-- candidate scan share its literal and measurements. An authored break
+-- may have an arbitrary suffix, even when its penalty is identical.
+@[expose] public def hyphen : Box :=
+  let w := (FontMetrics.glyph '-').get (by decide)
+  {spans := #[{}], penalty := 50, flagged := 1, suffix := #[{text := "-"}],
+    suffixNormal2 := Int32.ofNat w.1, suffixUniform2 := Int32.ofNat w.2.2.1}
+
+-- Disposable per-fragment letter counts live beside the measured page cache.
+-- Keep them out of the persisted author box and publication schemas.
+@[expose] public def cache : Oria.Std.Command.Arg.DataTarget := .storage "typesetting:cache"
+@[expose] public def jointsPath : Nbt.Query := .key "joints"
+
+end Plain
 
 /-- The most recently completed layout, at `typesetting:layout published`. -/
 @[expose] public def published : Nbt.Global Job := Nbt.Global.init "layout" (.key "published") {}

@@ -81,6 +81,20 @@ private def shaped : Job := {
 
 private def sharedOverflow : Job := {width := 5, profile := 2, centered := 1, boxes := #[word 5 6]}
 
+-- Stopping at two gives 10/6 px. Stopping at three gives 11/10 px,
+-- adjustable to 10/10. Only the joint score sees the first break's shortfall.
+private def joint : Job := {width := 10, profile := 2, boxes := #[
+  word 4 2, {word 4 2 with gap := 2, shrink := 2}, word 1 4, word 5 5]}
+
+private def reversedJoint : Job := {joint with boxes := joint.boxes.map fun b =>
+  {b with normal2 := b.uniform2, uniform2 := b.normal2}}
+
+-- The second line can end exactly at the second flagged break, or shrink
+-- one pixel and pay 60². The old pair charge of 1,000 preferred the former.
+private def consecutive : Job := {width := 10, boxes := #[
+  {word 10 10 with flagged := 1}, word 5 5, {word 3 3 with gap := 2, shrink := 2, flagged := 1},
+  {word 1 1 with penalty := 60}, word 6 6]}
+
 private def ragged : Job := {width := 7, boxes := #[word 6 6, word 6 6]}
 
 -- At box five the normal and loose predecessors tie at -77,416. The last
@@ -152,6 +166,17 @@ private def run : Prog grade Unit := do
   let middle ← row.call tiedJob 1 2 5 0 10 (-2)
   let last ← row.call tiedJob 2 5 6 0 10 0
   record.call (solved && size == 3 && first && middle && last)
+  let pinnedJob ← Nbt.alloc {joint with profile := 0}
+  let pinnedOk ← twoLines.call pinnedJob 2 4 10 0 0
+  let jointJob ← Nbt.alloc joint
+  let jointOk ← twoLines.call jointJob 3 4 10 0 (-1)
+  let reversed ← Nbt.alloc reversedJoint
+  let reversedOk ← twoLines.call reversed 3 4 10 0 (-1)
+  record.call (pinnedOk && jointOk && reversedOk)
+  let pair ← Nbt.alloc consecutive
+  let pairOk ← Typesetting.Solver.solve.call pair
+  let changed ← row.call pair 1 1 4 0 10 (-1)
+  record.call (pairOk && changed)
 
 /-- Runtime checks report 1 for pass and 0 for fail, in fixture order. -/
 @[datapack]

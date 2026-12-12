@@ -59,6 +59,7 @@ public final class ClientProof implements ClientModInitializer {
     private record FontCase(int profile, boolean force, int width, Sample sample) {}
     private static final FontDescription LINE_END = new FontDescription.Resource(Identifier.parse("typesetting:line_end"));
     private static final FontDescription PROFILE_SPACE = new FontDescription.Resource(Identifier.parse("typesetting:profile_space"));
+    private static final FontDescription TRACKING = new FontDescription.Resource(Identifier.parse("typesetting:tracking"));
     private static final FontDescription GAP = new FontDescription.Resource(Identifier.parse("typesetting:gap"));
     private static final List<FontCase> FONT_CASES = List.of(
         new FontCase(0, false, 114, Sample.ENGLISH), new FontCase(1, false, 192, Sample.ENGLISH),
@@ -75,7 +76,12 @@ public final class ClientProof implements ClientModInitializer {
     private final List<Layout> layouts = new ArrayList<>();
     private String edited;
     private AbstractButton submitText;
+    private record LineProof(String text, float body, float frame) {}
+    private record ParagraphProof(int width, int profile, boolean force, List<LineProof> rows) {}
+    private final List<ParagraphProof> paragraphs = new ArrayList<>();
     private int plainWidth = 114;
+    private int sampleProfile;
+    private boolean forcedView;
     private List<String> plainRows;
     private int wallPage;
     private Run run;
@@ -137,13 +143,14 @@ public final class ClientProof implements ClientModInitializer {
         String advance = force ? "uniform2" : "normal2";
         String suffix = force ? "suffixUniform2" : "suffixNormal2";
         int halfPixels = 0;
-        int stretch = 0;
+        int stretch = 0, shrink = 0;
         for (int index = first; index < stop; index++) {
             var box = boxes.getCompoundOrEmpty(index);
             halfPixels += box.getInt(advance).orElseThrow();
             if (index > first) {
                 halfPixels += 2 * box.getInt("gap").orElseThrow();
                 stretch += box.getInt("stretch").orElseThrow();
+                shrink += box.getInt("shrink").orElseThrow();
             }
             if (index + 1 == stop && stop < boxes.size()) halfPixels += box.getInt(suffix).orElseThrow();
         }
@@ -151,7 +158,7 @@ public final class ClientProof implements ClientModInitializer {
         if (shared) {
             int slack = line.getInt("width").orElseThrow() - (halfPixels + 1) / 2;
             boolean terminal = stop == boxes.size() || boxes.getCompoundOrEmpty(stop - 1).getIntOr("paragraphEnd", 0) != 0;
-            delta = Math.min(terminal ? 0 : stretch, slack);
+            delta = Math.max(-shrink, Math.min(terminal ? 0 : stretch, slack));
         }
         return halfPixels + 2 * delta;
     }
@@ -223,7 +230,7 @@ public final class ClientProof implements ClientModInitializer {
         var out = new StringBuilder();
         row.accept((i, style, cp) -> {
             var font = style.getFont();
-            if (!LINE_END.equals(font) && !PROFILE_SPACE.equals(font) && (!GAP.equals(font) || cp == ' '))
+            if (!LINE_END.equals(font) && !PROFILE_SPACE.equals(font) && !TRACKING.equals(font) && (!GAP.equals(font) || cp == ' '))
                 out.appendCodePoint(cp);
             return true;
         });
@@ -427,6 +434,33 @@ public final class ClientProof implements ClientModInitializer {
         return submit;
     }
 
+    // A single tracking glyph selects a pair of signed half-pixel steps.
+    private static int tracking2(FormattedCharSequence row, boolean force) {
+        int[] amount = {0};
+        row.accept((i, style, cp) -> {
+            if (TRACKING.equals(style.getFont())) {
+                int code = cp - 0xe030;
+                if (code < 0 || code > 8 || code == 4) throw new IllegalStateException("Invalid tracking glyph");
+                amount[0] += (force ? code % 3 : code / 3) - 1;
+            }
+            return true;
+        });
+        return amount[0];
+    }
+
+    private static String expectedWords(ListTag boxes, CompoundTag plan) {
+        var text = new StringBuilder();
+        int first = plan.getIntOr("first", -1), stop = plan.getIntOr("stop", -1);
+        for (int i = first; i < stop; i++) {
+            var box = boxes.getCompoundOrEmpty(i);
+            if (i > first && box.getIntOr("gap", 0) > 0) text.append(' ');
+            for (var span : box.getListOrEmpty("spans")) text.append(((CompoundTag) span).getStringOr("text", ""));
+            if (i + 1 == stop && stop < boxes.size())
+                for (var span : box.getListOrEmpty("suffix")) text.append(((CompoundTag) span).getStringOr("text", ""));
+        }
+        return text.toString();
+    }
+
     private boolean checkPlain(Minecraft client, int width, int target, boolean sample) {
         var job = poll(client);
         if (job == null || job.getIntOr("revision", -1) <= lastRevision) return false;
@@ -438,6 +472,8 @@ public final class ClientProof implements ClientModInitializer {
         var rows = job.getListOrEmpty("rendered");
         var plans = job.getListOrEmpty("lines");
         if (sample && target == 0) {
+            if (job.getIntOr("profile", -1) != sampleProfile)
+                throw new IllegalStateException("Unexpected Lorem profile");
             plainRows = rows.stream().map(tag -> ComponentSerialization.CODEC.parse(NbtOps.INSTANCE, tag)
                 .getOrThrow().getString()).toList();
             wallPage = 1;
@@ -446,19 +482,29 @@ public final class ClientProof implements ClientModInitializer {
         for (boolean force : List.of(false, true)) {
             client.options.forceUnicodeFont().set(force);
             var advances = new ArrayList<Integer>();
+            var proof = new ArrayList<LineProof>();
             for (int i = 0; i < rows.size(); i++) {
                 var component = ComponentSerialization.CODEC.parse(NbtOps.INSTANCE, rows.get(i)).getOrThrow();
                 var wrapped = client.font.split(component, width);
                 if (wrapped.size() != 1) throw new IllegalStateException("Client wrapped plain row " + i);
                 var actual = wrapped.getFirst();
-                int visible = client.font.width(body(actual));
-                boolean shared = job.getIntOr("profile", -1) == 2;
-                if (visible != (expectedAdvance2(boxes, plans.getCompoundOrEmpty(i), shared && force, shared) + 1) / 2
-                    || visible > width || (target == 0 && client.font.width(actual) != width))
-                    throw new IllegalStateException("Plain row metrics disagree at " + i + " (" + words(actual) + ")");
-                advances.add(visible);
+                int profile = job.getIntOr("profile", -1);
+                boolean uniform = profile == 1 || (profile == 2 && force);
+                var plan = plans.getCompoundOrEmpty(i);
+                int predicted2 = expectedAdvance2(boxes, plan, uniform, profile == 2) + tracking2(actual, force);
+                float visible = client.font.getSplitter().stringWidth(body(actual));
+                float frame = client.font.getSplitter().stringWidth(actual);
+                if (2 * visible != predicted2 || visible > width || frame != (target == 0 ? width : visible))
+                    throw new IllegalStateException("Plain row " + i + " (" + words(actual) + ") expected "
+                        + predicted2 / 2f + ", got " + visible + ", frame " + frame);
+                advances.add((int)Math.ceil(visible));
+                String content = words(actual);
+                if (!expectedWords(boxes, plan).equals(content))
+                    throw new IllegalStateException("Tracking changed the text at row " + i + ": " + content);
+                proof.add(new LineProof(content, visible, frame));
             }
-            if (sample) {
+            if (sample && target == 0) paragraphs.add(new ParagraphProof(width, job.getIntOr("profile", -1), force, proof));
+            if (sample && job.getIntOr("profile", -1) == 0) {
                 var interior = advances.subList(0, advances.size() - 1);
                 long full = interior.stream().filter(w -> w == width).count();
                 if (width == 114 ? full != interior.size() : full * 3 < interior.size() * 2)
@@ -471,6 +517,14 @@ public final class ClientProof implements ClientModInitializer {
         layouts.add(new Layout(lastRevision, target, 0, width, profiles));
         if (target == 1) client.gui.setScreen(new BookViewScreen(checkBook(client, job)));
         return true;
+    }
+
+    private void nextProfile(Minecraft client) {
+        sampleProfile++;
+        plainWidth = 114;
+        commands(client, List.of("data modify storage typesetting:layout input merge value {profile:"
+            + sampleProfile + ",target:0,width:114}", "trigger type.action set 73"));
+        stage = Stage.LOREM;
     }
 
     private boolean pageOnDisplay(Minecraft client) {
@@ -591,14 +645,38 @@ public final class ClientProof implements ClientModInitializer {
                 screenTicks = 0;
                 stage = Stage.FRAME_LOREM;
             } else if (stage == Stage.FRAME_LOREM && ++screenTicks >= 6 && pageOnDisplay(client)) {
-                capture(client, "lorem-" + plainWidth);
+                String view = switch (sampleProfile) {
+                    case 0 -> "";
+                    case 1 -> "uniform-";
+                    default -> forcedView ? "shared-forced-" : "shared-normal-";
+                };
+                capture(client, "lorem-" + view + plainWidth);
                 stage = Stage.CAPTURE_LOREM;
             } else if (stage == Stage.CAPTURE_LOREM && screenshotSaved) {
-                if (plainWidth == 114) {
+                if (sampleProfile == 2 && !forcedView) {
+                    forcedView = true;
+                    client.options.forceUnicodeFont().set(true);
+                    screenTicks = 0;
+                    stage = Stage.FRAME_LOREM;
+                } else if (plainWidth == 114) {
+                    forcedView = false;
+                    client.options.forceUnicodeFont().set(false);
                     client.gui.hud.toggle();
                     plainWidth = 75;
                     commands(client, List.of("trigger type.width set 75"));
                     stage = Stage.LOREM;
+                } else if (sampleProfile == 1) {
+                    client.gui.hud.toggle();
+                    nextProfile(client);
+                } else if (sampleProfile == 2) {
+                    try (var writer = Files.newBufferedWriter(directory.resolve("lorem.json"))) {
+                        new Gson().toJson(paragraphs, writer);
+                    }
+                    try (var writer = Files.newBufferedWriter(directory.resolve("receipt.json"))) {
+                        new Gson().toJson(layouts, writer);
+                    }
+                    client.stop();
+                    stage = Stage.DONE;
                 } else {
                     wallPage++;
                     commands(client, List.of("trigger type.action set 81"));
@@ -609,7 +687,8 @@ public final class ClientProof implements ClientModInitializer {
                     wallPage++;
                     commands(client, List.of("trigger type.action set 81"));
                 } else {
-                    if (!plainRows.getLast().contains("laborum.")) throw new IllegalStateException("Last word missing");
+                    if (!paragraphs.getLast().rows().getLast().text().endsWith("laborum."))
+                        throw new IllegalStateException("Last word missing");
                     screenTicks = 0;
                     stage = Stage.FRAME_LAST;
                 }
@@ -628,11 +707,8 @@ public final class ClientProof implements ClientModInitializer {
                 capture(client, "lorem-book");
                 stage = Stage.CAPTURE_BOOK;
             } else if (stage == Stage.CAPTURE_BOOK && screenshotSaved) {
-                try (var writer = Files.newBufferedWriter(directory.resolve("receipt.json"))) {
-                    new Gson().toJson(layouts, writer);
-                }
-                client.stop();
-                stage = Stage.DONE;
+                client.gui.setScreen(null);
+                nextProfile(client);
             }
         } catch (Exception error) {
             throw new IllegalStateException(error);
