@@ -125,7 +125,7 @@ Oria checkpoints split tokenization, language-pattern matching, table search, ba
 
 ### Plain-text reflow
 
-The worker checks the frozen sequence of source pages against the last successful plain-text publication. Page boundaries, punctuation and case participate in the comparison. The internal `typesetting:cache` storage holds the matching revision and language-independent character classes, pattern letters and cumulative advances for both fonts. A parallel array records the eligible letter pairs per fragment. Changing the hyphenation language rebuilds this array with the boxes. Reload clears this temporary state. Each hit creates a new job with its own revision and delivery ticket.
+The worker checks the frozen sequence of source pages against the last successful plain-text publication. Page boundaries, punctuation and case participate in the comparison. The internal `typesetting:cache` storage holds the matching revision and language-independent character classes, pattern letters and cumulative advances for both fonts. The disposable [fragment cache](Typesetting/Fragment.lean) packs both advances, the eligible letter pairs, the glue kind and the ending of each plain fragment into one signed 32-bit word. The public box and publication schemas stay unchanged. Changing the hyphenation language rebuilds this array with the boxes. Reload clears this temporary state. Each hit creates a new job with its own revision and delivery ticket.
 
 | Change to the current plain manuscript | Work reused |
 |---|---|
@@ -171,6 +171,36 @@ This checks the locked Java 26.3 server, builds the shipping pack and solver fix
 ### Measuring the worker
 
 Run `scripts/gametest --benchmark` to measure the current pack. Set `TYPESETTING_PACK` to an earlier built ZIP to repeat the same workload against that pack. The driver records submission-to-wall ticks with normal scheduling, then repeats the sequence with one metered resume per tick. It counts executed command lines with `TraceCallbacks.onCommand` and reads the server's `ExecutionContext.commandQuota` before and after each resume. The two counts cover the worker callbacks. The surrounding submission, tick hook and delivery are included in the elapsed ticks. Each case checks the same published NBT in both runs, excluding the new revision number. The script prints the directory containing the SNBT snapshots.
+
+### Candidate scanning and storage reads
+
+Compared with P1 (`91d4ac4`), the solver keeps the same scoring, break order and tie rules. The following measurements use the 69-word Latin sample on Java 26.3 with 128 registers and the same 12,000-unit budget. Cold runs follow a different manuscript. Reflows reuse measured fragments. The reads column counts traced commands containing `data get storage typesetting:`, including Oria task state. It excludes copies and writes.
+
+| Layout | Worker commands P1 → current | Change | Storage reads | Quota units | Ticks to delivery |
+|---|---:|---:|---:|---:|---:|
+| Shared, cold 75 px | 620,240 → 521,594 | −15.9% | 38,300 → 27,662 | 727,037 → 604,412 | 73 → 63 |
+| Shared, cold 114 px | 483,250 → 412,558 | −14.6% | 34,875 → 25,622 | 577,862 → 485,673 | 59 → 51 |
+| Shared, reflow 75 px | 419,586 → 317,068 | −24.4% | 20,461 → 9,869 | 483,208 → 356,521 | 49 → 38 |
+| Shared, reflow 114 px | 282,561 → 207,893 | −26.4% | 17,035 → 7,761 | 333,987 → 237,499 | 34 → 26 |
+| Shared, 114 px with three 32 px insets | 307,518 → 232,483 | −24.4% | 20,299 → 9,790 | 366,198 → 266,054 | 38 → 28 |
+| Normal, cold 75 px | 562,373 → 480,174 | −14.6% | 36,413 → 25,848 | 662,149 → 558,619 | 68 → 60 |
+| Normal, cold 114 px | 437,303 → 370,810 | −15.2% | 32,588 → 23,356 | 525,313 → 436,913 | 55 → 47 |
+| Normal, 114 → 75 px | 361,640 → 275,684 | −23.8% | 18,536 → 8,074 | 418,167 → 310,797 | 44 → 35 |
+| Normal, 75 → 114 px | 236,757 → 166,234 | −29.8% | 14,804 → 5,537 | 281,698 → 188,928 | 31 → 22 |
+| Uniform, reflow 75 px | 272,724 → 194,350 | −28.7% | 15,934 → 5,605 | 317,780 → 218,332 | 34 → 25 |
+| Uniform, reflow 114 px | 364,393 → 236,452 | −35.1% | 19,254 → 5,729 | 421,397 → 264,084 | 44 → 30 |
+| Shared, repeat either width | 412 → 412 | 0% | 35 → 35 | 538 → 538 | 3 → 3 |
+
+The minimum callback budget fell from 506 to 501 units. All 20 benchmark publications matched at the 501-unit worker limit. The generated pack grew from 1,473 to 1,504 functions and from 12,873 to 13,383 static command lines.
+
+The scan stops once it passes the last reachable group. For a strict plain-text line, a contiguous prefix of too-short endpoints stays too short after dropping the first fragment and its successor's leading glue, provided the measure stays the same or grows. The window resets on a narrower measure or a jump over multiple starts. In the ragged pass, when the wider face exhausts its stretch and has over one half pixel left, both faces have fitness 3. The wider face's charge bounds their weighted cost from below. If that bound already loses or ties, the solver can skip the second face. [Scan and pricing](Typesetting/Solver.lean) · [Arithmetic lemmas](TypesettingTests/Fitness.lean)
+
+For a differential run, save a P1 data pack ZIP and run both commands from this directory. Pass the artifact directory printed by the first run to the second. The sweep includes the 20 benchmark jobs and every integer width from 60 through 192 px in all three profiles. All 419 published documents matched byte for byte after removing the request revision. The comparison covers boxes, line ranges, adjustments and native styled components.
+
+~~~sh
+TYPESETTING_PACK=/path/to/P1.zip scripts/gametest --sweep
+scripts/gametest --sweep /path/to/first/artifact/directory
+~~~
 
 ### P1 layout and cost
 

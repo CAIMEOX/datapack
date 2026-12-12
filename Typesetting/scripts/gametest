@@ -4,12 +4,18 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 mode="${1:-all}"
 benchmark=false
+sweep=false
 case "$mode" in
   all) tests='typesetting_test:*' ;;
   --solver) tests=typesetting_test:solver ;;
   --benchmark) tests=typesetting_test:press; benchmark=true ;;
-  *) echo "usage: scripts/gametest [--solver|--benchmark]" >&2; exit 2 ;;
+  --sweep) tests=typesetting_test:press; benchmark=true; sweep=true ;;
+  *) echo "usage: scripts/gametest [--solver|--benchmark|--sweep [reference-directory]]" >&2; exit 2 ;;
 esac
+reference=""
+if [[ "$sweep" == true && -n "${2:-}" ]]; then
+  reference="$(cd "$2" && pwd)"
+fi
 
 java_bin="${TYPESETTING_JAVA:-${ORIA_JAVA:-java}}"
 if [[ "$java_bin" == java && -x /opt/homebrew/opt/openjdk@25/bin/java ]]; then
@@ -36,6 +42,10 @@ while IFS= read -r jar; do classpath="$classpath:$jar"; done \
 run="$(mktemp -d "$root/.lake/gametest.XXXXXX")"
 mkdir -p "$run/packs" "$run/classes"
 cp -R integration/driver "$run/packs/driver"
+if [[ "$sweep" == true ]]; then
+  case_file=data/typesetting_test/test_instance/press.json
+  jq '.max_ticks = 180000' "integration/driver/$case_file" >"$run/packs/driver/$case_file"
+fi
 if [[ "$mode" == --solver ]]; then
   rm "$run/packs/driver/data/typesetting_test/test_instance/press.json"
 elif [[ -n "${TYPESETTING_PACK:-}" ]]; then
@@ -50,7 +60,8 @@ cp .lake/build/datapack-zips/TypesettingTests.Solver/TypesettingTests.Solver.reg
 "$javac_bin" -cp "$classpath" -d "$run/classes" integration/Acceptance.java
 echo "Typesetting GameTest artifacts: $run"
 cd "$run"
-if ! "$java_bin" -Dtypesetting.benchmark="$benchmark" -cp "$run/classes:$classpath" typesetting.integration.Acceptance \
+if ! "$java_bin" -Dtypesetting.benchmark="$benchmark" -Dtypesetting.sweep="$sweep" \
+    -cp "$run/classes:$classpath" typesetting.integration.Acceptance \
     --packs "$run/packs" --tests "$tests" --report "$run/report.xml" \
     --universe "$run/universe" >"$run/server.log" 2>&1; then
   tail -n 55 "$run/server.log"
@@ -60,3 +71,7 @@ if rg 'Failed to load function|Command execution stopped due to limit|Serializat
   exit 1
 fi
 rg 'TYPESETTING|tests passed|GAME TESTS' "$run/server.log"
+if [[ -n "$reference" ]]; then
+  for file in *.snbt; do cmp "$reference/$file" "$file"; done
+  echo "All normalized publications match $reference"
+fi

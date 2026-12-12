@@ -93,9 +93,13 @@ public final class Acceptance {
     private static final class Meter implements TraceCallbacks {
         private long quota;
         private long commands;
+        private long reads;
         private int slices;
 
-        public void onCommand(int depth, String text) { commands++; }
+        public void onCommand(int depth, String text) {
+            commands++;
+            if (text.contains("data get storage typesetting:")) reads++;
+        }
         public void onReturn(int depth, String text, int result) {}
         public void onCall(int depth, Identifier function, int size) {}
         public void onError(String message) {}
@@ -146,7 +150,8 @@ public final class Acceptance {
         }
         var player = join(test, new TestConnection());
         String lorem = storage(test, "typesetting:layout").getStringOr("text", "");
-        var cases = List.of(
+        boolean sweep = Boolean.getBoolean("typesetting.sweep");
+        var cases = new ArrayList<>(List.of(
             new Sample("cold114", 114, 0, 2, 0, lorem),
             new Sample("warm75", 75, 0, 2, 0, lorem),
             new Sample("warm114", 114, 0, 2, 0, lorem),
@@ -160,14 +165,26 @@ public final class Acceptance {
             new Sample("shared114", 114, 2, 2, 0, lorem),
             new Sample("shared75", 75, 2, 2, 0, lorem),
             new Sample("shaped", 114, 2, 2, 3, lorem),
-            new Sample("short", 114, 0, 2, 0, "A short text."));
+            new Sample("short", 114, 0, 2, 0, "A short text."),
+            // Intervening publications force actual cold starts in both runs.
+            new Sample("sharedCold75", 75, 2, 2, 0, lorem),
+            new Sample("sharedRepeat75", 75, 2, 2, 0, lorem),
+            new Sample("paragraphs", 75, 2, 0, 0, "North-east gate.\n\nMine\u00adcart\nA-B-\nC-D"),
+            new Sample("sharedCold114", 114, 2, 2, 0, lorem),
+            new Sample("sharedRepeat114", 114, 2, 2, 0, lorem),
+            new Sample("mixed", 114, 2, 1, 0, "Hello，世界。 Minecart 123 中文 (test).\n你好！")));
+        if (sweep) {
+            for (int profile = 0; profile < 3; profile++)
+                for (int w = 60; w <= 192; w++)
+                    cases.add(new Sample("w" + w + "p" + profile, w, profile, 2, 0, lorem));
+        }
         var sequence = test.startSequence();
         sequence.thenExecute(() -> command(test, player, "function typesetting:press"))
             .thenWaitUntil(() -> test.assertTrue(layout(test, "control").getIntOr("delivered", -1) == revision(test),
                 "Waiting for the initial edition"));
         var reference = new ArrayList<CompoundTag>();
         var ticks = new ArrayList<Long>();
-        for (boolean metered : List.of(false, true)) {
+        for (boolean metered : sweep ? List.of(false) : List.of(false, true)) {
             for (int i = 0; i < cases.size(); i++) {
                 int index = i;
                 Sample sample = cases.get(i);
@@ -199,7 +216,7 @@ public final class Acceptance {
                     test.assertTrue(wallContainsLayout(test, player), "Wall mismatch for " + sample.name);
                     job.remove("revision");
                     if (!metered) {
-                        reference.add(job);
+                        if (!sweep) reference.add(job);
                         ticks.add(test.getTick() - start[0]);
                         try {
                             Files.writeString(Path.of(sample.name + ".snbt"), job.toString());
@@ -210,13 +227,14 @@ public final class Acceptance {
                         test.assertTrue(reference.get(index).equals(job) && meter.slices == taskScore(test, "slices")
                                 && meter.commands > 0 && meter.slices + 2 == ticks.get(index),
                             "Metering changed the output or missed a callback for " + sample.name);
-                        System.out.printf("TYPESETTING BENCH %s commands=%d quota=%d ticks=%d slices=%d rows=%d%n",
+                        System.out.printf("TYPESETTING BENCH %s commands=%d quota=%d ticks=%d slices=%d rows=%d reads=%d%n",
                             sample.name, meter.commands, meter.quota, ticks.get(index), meter.slices,
-                            job.getListOrEmpty("lines").size());
+                            job.getListOrEmpty("lines").size(), meter.reads);
                     }
                 });
             }
         }
+        if (sweep) sequence.thenExecute(() -> System.out.println("TYPESETTING sweep " + cases.size() + " publications"));
         sequence.thenSucceed();
     }
 
@@ -1014,6 +1032,24 @@ public final class Acceptance {
                 test.assertTrue(job.getListOrEmpty("lines").size() == 1 &&
                     job.getListOrEmpty("rendered").getCompoundOrEmpty(0).getListOrEmpty("extra").stream()
                        .noneMatch(s -> ((CompoundTag)s).getStringOr("text", "").equals("-")), "Untaken hyphen was printed");
+            });
+        }
+        // A rejected advance must retain the box index. A later unsupported
+        // glyph still takes priority and reports its source offset.
+        String wideWord = "OK " + "W".repeat(50);
+        for (var bad : List.of(wideWord, wideWord + "🙂")) {
+            sequence.thenExecute(() -> {
+                beforeInvalid[0] = layout(test, "published").copy();
+                command(test, null, "data modify storage typesetting:layout input.hyphenation set value 0");
+                command(test, null, "data modify storage typesetting:layout text set value " + StringTag.quoteAndEscape(bad));
+                command(test, player, "function typesetting:text");
+            }).thenWaitUntil(() -> test.assertTrue(status(test) != 1, "Processing an overwide fragment"))
+            .thenExecute(() -> {
+                var ctl = layout(test, "control");
+                boolean glyph = !bad.equals(wideWord);
+                test.assertTrue(status(test) == 3 && ctl.getIntOr("problem", -1) == (glyph ? 1 : 0) &&
+                    ctl.getIntOr("failedAt", -1) == (glyph ? wideWord.length() : 1) &&
+                    beforeInvalid[0].equals(layout(test, "published")), "Overwide fragment diagnostic " + ctl);
             });
         }
         for (var bad : List.of("A🙂", "   ", "x".repeat(4097), "x ".repeat(257))) {
