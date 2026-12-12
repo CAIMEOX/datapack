@@ -4,7 +4,6 @@ open Lake DSL
 package chip8
 
 require oria from "../../oria"
-require oriaJson from "../../OriaJson"
 
 input_file romManifest where
   path := "assets/roms.lock.json"

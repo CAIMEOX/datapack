@@ -4,7 +4,6 @@ open Lake DSL
 package spider
 
 require oria from "../../oria"
-require oriaJson from "../../OriaJson"
 
 input_file robot where
   path := "assets/robot.json"

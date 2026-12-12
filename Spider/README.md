@@ -51,7 +51,7 @@ Collision profiles reflect the server's empty collision context. Position-depend
 
 ## Build and verify
 
-From this directory, with the workspace's sibling Oria and OriaJson checkouts, the pinned Lean toolchain and JDK 25 installed, run
+With the [sibling Oria checkout](../README.md#play-from-source), the pinned Lean toolchain and JDK 25 installed, run these commands from this directory.
 
 ```sh
 lake build +Spider:datapackZip

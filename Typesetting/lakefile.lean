@@ -4,7 +4,6 @@ open Lake DSL
 package typesetting
 
 require oria from "../../oria"
-require oriaJson from "../../OriaJson"
 
 input_dir patterns where
   path := "assets/hyphenation"

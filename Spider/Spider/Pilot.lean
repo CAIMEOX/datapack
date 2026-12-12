@@ -2,8 +2,7 @@ module
 
 public import Spider.Geometry
 meta import Spider.Geometry
-import OriaJson.Minecraft
-meta import OriaJson.Minecraft
+import Lean.Data.Json
 
 /-!
 Controls are sampled in the current spider's marker frame. Only an attached
@@ -51,11 +50,9 @@ private def neighbors : Oria.Command.Selector := .allEntities {
   entityType := some (.include (.id "minecraft:marker")),
   distance := some (.atMost 12), tags := [.include "spider.root"] }
 
-private abbrev Keys := OriaJson.Minecraft.Predicate.Entity.TypeSpecific.Player.Input
-
-private def input (keys : Keys) : OriaJson.Minecraft.Predicate :=
-  .entity_properties {entity := .this, predicate? := some ⟨#[.type_specific_player {
-    input? := some keys }]⟩}
+private def input (name : String) : Lean.Json := json% {
+  type: "minecraft:entity_properties", entity: "this",
+  predicate: {"minecraft:type_specific/player": {input: $(Lean.Json.mkObj [(name, .bool true)])}} }
 
 private def key (name : String) (predicate : ResourceId) := show Prog _ Unit from do
   Execute.forEach [.when (.predicate (.named predicate))] do
@@ -237,10 +234,10 @@ private def found := Score.scalar "pilot/seat" 0
 
 public def register : Builder Unit := do
   score found
-  json "predicate" "input/forward" (input {forward? := some true})
-  json "predicate" "input/backward" (input {backward? := some true})
-  json "predicate" "input/left" (input {left? := some true})
-  json "predicate" "input/right" (input {right? := some true})
+  json "predicate" "input/forward" (input "forward")
+  json "predicate" "input/backward" (input "backward")
+  json "predicate" "input/left" (input "left")
+  json "predicate" "input/right" (input "right")
   pursuit.register
   spacing.register
   Math.register "pilot" seat

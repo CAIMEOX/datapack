@@ -31,7 +31,7 @@ The panel faces south. Right-click again for another selection, or use `/trigger
 
 ### Install in an existing world
 
-The build uses the pinned Lean toolchain, Python 3 and the sibling `oria` and `OriaJson` checkouts.
+The build uses the pinned Lean toolchain, Python 3 and the [sibling Oria checkout](../README.md#play-from-source).
 
 ~~~sh
 cd Typesetting

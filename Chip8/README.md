@@ -6,7 +6,7 @@ A two-seat arcade cabinet for Minecraft Java 26.3, datapack format 121. The Oria
 
 ## Play
 
-From this directory, build the pack using the pinned Lean toolchain, Python 3, curl, and the sibling Oria and OriaJson checkouts.
+From this directory, build the pack using the pinned Lean toolchain, Python 3, curl and the [sibling Oria checkout](../README.md#play-from-source).
 
 ```sh
 ./scripts/build

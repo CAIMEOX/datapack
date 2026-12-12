@@ -3,8 +3,7 @@ module
 public import Typesetting.Workflow
 public import Typesetting.Editor
 public import Typesetting.Scene
-import OriaJson.Minecraft
-meta import OriaJson.Minecraft
+import Lean.Data.Json
 meta import Oria
 meta import Oria.Datapack
 meta import Typesetting.Workflow
@@ -18,11 +17,14 @@ open Typesetting.Workflow (input control)
 
 private def clickId : ResourceId := "typesetting:press_click"
 
-private def click : OriaJson.Minecraft.Advancement := {
-  criteria := ⟨#[("open", .player_interacted_with_entity {conditions? := some {
-    entity? := some (.inline (.entity_properties {entity := .this, predicate? := some ⟨#[
-      .entity_type (.one "minecraft:interaction"),
-      .entity_tags {all_of? := some #["typesetting.part", "typesetting.control"]}]⟩}))}})]⟩ }
+private def click : Lean.Json := json% {
+  criteria: {"open": {
+    trigger: "minecraft:player_interacted_with_entity",
+    conditions: {entity: {
+      type: "minecraft:entity_properties", entity: "this",
+      predicate: {
+        "minecraft:entity_type": "minecraft:interaction",
+        "minecraft:entity_tags": {all_of: ["typesetting.part", "typesetting.control"]} } }} }} }
 
 private def player : Oria.Command.Selector :=
   .self {entityType := some (.include (.id "minecraft:player"))}
@@ -136,11 +138,10 @@ private def menuChoices : Array MenuChoice := #[
 private theorem menuCodesDistinct : (menuChoices.toList.map (·.code)).Nodup := by decide
 
 private def actions : Oria.Command.Inline :=
-  let buttons : Array OriaJson.Minecraft.Dialog.Confirmation.No := menuChoices.map fun item => {
-    label := .plain item.label
-    width? := some 90
-    action? := some (.run_command {command := s!"trigger type.action set {item.code}"}) }
-  (Oria.Command.Inline.parse (Lean.toJson buttons).compress).toOption.get (by native_decide)
+  let buttons := menuChoices.map fun item => json% {
+    label: $(item.label), width: 90,
+    action: {type: "minecraft:run_command", command: $(s!"trigger type.action set {item.code}")} }
+  (Oria.Command.Inline.parse (Lean.Json.arr buttons).compress).toOption.get (by native_decide)
 
 private def description : Nbt.Global TextLine := Nbt.Global.init "ui" (.key "pressDescription") {
   extra := #[{text := "当前自定栏宽 "}, {text := "114"}, {text := " px，火把 "}, {text := "16"},
