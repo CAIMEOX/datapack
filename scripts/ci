@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Each Lake project has its own acceptance targets and shipping archives.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project="${1:?usage: scripts/ci PROJECT}"
+out="$PWD/dist/$project"
+server="${ORIA_SERVER_JAR:-$PWD/../oria/.lake/minecraft/server-26.3.jar}"
+cd "$project"
+
+archives=(".lake/build/datapack-zips/$project/$project.game.zip")
+case "$project" in
+  Chip8)
+    scripts/gametest
+    ;;
+  LinkTiles)
+    lake build +LinkTiles:datapackZip
+    scripts/quality
+    LINK_TILES_SERVER_JAR="$server" scripts/gametest
+    ;;
+  RsaLab)
+    lake build RsaLabVerification rsaZip
+    archives=(.lake/build/datapacks/rsa-lab.zip)
+    RSA_JAVA="${ORIA_JAVA:-java}" RSA_SERVER_JAR="$server" RSA_PACK="$PWD/${archives[0]}" scripts/gametest
+    ;;
+  Spider)
+    scripts/gametest
+    scripts/gametest --terrain
+    ;;
+  Typesetting)
+    lake build TypesettingTests resourcePackZip
+    archives+=(.lake/build/resourcepacks/Typesetting.spaces.zip)
+    scripts/gametest
+    ;;
+  *)
+    echo "Unknown project: $project" >&2
+    exit 2
+    ;;
+esac
+
+for file in "${archives[@]}"; do
+  unzip -tq "$file"
+  unzip -p "$file" pack.mcmeta | jq -e '.pack' >/dev/null
+done
+mkdir -p "$out"
+cp "${archives[@]}" "$out/"

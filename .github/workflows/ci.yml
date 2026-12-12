@@ -1,0 +1,76 @@
+name: Build and test
+
+on:
+  push:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [Chip8, LinkTiles, RsaLab, Spider, Typesetting]
+
+    steps:
+      # Keep the sibling layout required by the projects' Lake manifests.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: examples
+          persist-credentials: false
+
+      - name: Check out OpenOria
+        id: oria
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CAIMEOX/OpenOria
+          ref: 7e063c1a18ded932e25d12e6bd5fe62f78d0a02e
+          path: oria
+          persist-credentials: false
+
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          lake-package-directory: examples/${{ matrix.project }}
+          auto-config: false
+          use-github-cache: false
+          use-mathlib-cache: false
+
+      - name: Cache the compiler
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: oria/.lake/build
+          key: oria-${{ runner.os }}-${{ runner.arch }}-${{ steps.oria.outputs.commit }}-${{ hashFiles('examples/*/lean-toolchain', 'examples/*/lake-manifest.json') }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Prepare the Minecraft GameTest server
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ripgrep
+          fi
+          lock=oria/minecraft-26.3.lock.json
+          jar=oria/.lake/minecraft/server-26.3.jar
+          curl -fsSL --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 30 \
+            --max-time 300 --create-dirs -o "$jar" "$(jq -er .server.url "$lock")"
+          echo "$(jq -er .server.sha1 "$lock")  $jar" | sha1sum -c -
+
+      - name: Build archives and run acceptance tests
+        run: examples/scripts/ci "${{ matrix.project }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: datapack-${{ matrix.project }}
+          path: examples/dist/${{ matrix.project }}/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

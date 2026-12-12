@@ -44,7 +44,7 @@ def obtain(name, checksum, source, extra_cache):
 
 
 def download(url):
-    return subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "150", url],
+    return subprocess.run(["curl", "-fsSL", "--retry", "2", "--retry-all-errors", "--max-time", "150", url],
                           check=True, stdout=subprocess.PIPE).stdout
 
 
