@@ -54,12 +54,13 @@ public final class ClientProof implements ClientModInitializer {
 
     private enum Stage { TITLE, JOINING, FONT_CASES, WALL, FRAME_WALL, CAPTURE_WALL, MENU, CAPTURE_MENU, BOOK, DIALOG,
         CAPTURE_DIALOG, EDITOR, FRAME_EDITOR, CAPTURE_EDITOR, EDITED, LOREM, FRAME_LOREM, CAPTURE_LOREM, TURN_WALL, FRAME_LAST, LAST_WALL,
-        LOREM_BOOK, FRAME_BOOK, CAPTURE_BOOK, DONE }
+        LOREM_BOOK, FRAME_BOOK, CAPTURE_BOOK, FIGURE, FRAME_FIGURE, CAPTURE_FIGURE, DONE }
     private enum Sample { ENGLISH, NARROW, FRACTION, OPPOSITE_GLUE, BLANK }
     private record FontCase(int profile, boolean force, int width, Sample sample) {}
     private static final FontDescription LINE_END = new FontDescription.Resource(Identifier.parse("typesetting:line_end"));
     private static final FontDescription PROFILE_SPACE = new FontDescription.Resource(Identifier.parse("typesetting:profile_space"));
     private static final FontDescription TRACKING = new FontDescription.Resource(Identifier.parse("typesetting:tracking"));
+    private static final FontDescription ART = new FontDescription.Resource(Identifier.parse("typesetting:illustration"));
     private static final FontDescription GAP = new FontDescription.Resource(Identifier.parse("typesetting:gap"));
     private static final List<FontCase> FONT_CASES = List.of(
         new FontCase(0, false, 114, Sample.ENGLISH), new FontCase(1, false, 192, Sample.ENGLISH),
@@ -127,6 +128,8 @@ public final class ClientProof implements ClientModInitializer {
                 var layout = storage.getCompoundOrEmpty("published");
                 int revision = layout.getIntOr("revision", -1);
                 var control = storage.getCompoundOrEmpty("control");
+                if (Boolean.getBoolean("typesetting.figures") && control.getIntOr("status", 0) >= 3)
+                    throw new IllegalStateException("Figure delivery failed " + control);
                 return control.getIntOr("delivered", 0) == revision ? layout.copy() : null;
             });
             return null;
@@ -263,7 +266,13 @@ public final class ClientProof implements ClientModInitializer {
                     }
                     for (var row : rows) {
                         var expected = ComponentSerialization.CODEC.parse(NbtOps.INSTANCE, parts.get(cursor++)).getOrThrow();
-                        if (!textOf(row).equals(expected.getString()) || client.font.width(row) != client.font.width(expected)) {
+                        if (layout.getIntOr("manuscript", 0) >= 6) row.accept((index, style, cp) -> {
+                            if ((ART.equals(style.getFont()) || style.getFont() instanceof FontDescription.AtlasSprite)
+                                    && !net.minecraft.network.chat.TextColor.WHITE.equals(style.getColor()))
+                                throw new IllegalStateException("Illustration inherits black book ink");
+                            return true;
+                        });
+                        if (!textOf(row).equals(textOf(expected.getVisualOrderText())) || client.font.width(row) != client.font.width(expected)) {
                             throw new IllegalStateException("Printed page disagrees with its published row");
                         }
                     }
@@ -539,6 +548,112 @@ public final class ClientProof implements ClientModInitializer {
         return false;
     }
 
+    private record View(String label, int target, int width, boolean force) {}
+    private static final List<View> VIEWS = List.of(
+        new View("wide", 0, 192, false), new View("narrow", 0, 75, false),
+        new View("dialog", 2, 114, false), new View("uniform", 2, 114, true),
+        new View("book", 1, 114, false));
+    private int view;
+    private final List<List<LineProof>> imageProof = new ArrayList<>();
+
+    private void requestView(Minecraft client) {
+        View v = VIEWS.get(view);
+        client.gui.setScreen(null);
+        client.options.forceUnicodeFont().set(v.force);
+        var cmds = new ArrayList<String>();
+        if (view == 0) cmds.addAll(run.setup());
+        if (view == 2) cmds.add("tp @s ~ ~ ~ 0 22");
+        cmds.add("data modify storage typesetting:layout input merge value {profile:2,width:" + v.width
+            + ",target:" + v.target + ",hyphenation:1}");
+        if (view == 0) {
+            cmds.add("data modify storage typesetting:layout document set value [{image:2,spans:["
+                + "{text:'The Mountain Pass',bold:true,color:'gold'},"
+                + "{text:'   Follow the river upstream until you see the old stone bridge. Cross the bridge and look "
+                + "for a lantern on your right. The path through the pines leads to the north gate.'}]}]");
+            cmds.add("function typesetting:document");
+        } else cmds.add("function typesetting:illustrated");
+        commands(client, cmds);
+        screenTicks = 0;
+        stage = Stage.FIGURE;
+    }
+
+    // Independently check the native splitter and the positions of strips under
+    // both settings, including the short final body row beside a right float.
+    private void inspectView(Minecraft client, CompoundTag job) {
+        var v = VIEWS.get(view);
+        var components = job.getListOrEmpty("rendered").stream()
+            .map(tag -> ComponentSerialization.CODEC.parse(NbtOps.INSTANCE, tag).getOrThrow()).toList();
+        plainRows = components.stream().map(c -> textOf(c.getVisualOrderText())).toList();
+        wallPage = 1;
+        for (boolean force : List.of(false, true)) {
+            client.options.forceUnicodeFont().set(force);
+            var proof = new ArrayList<LineProof>();
+            int[] checked = {0};
+            for (var c : components) {
+                var rows = client.font.split(c, v.width);
+                float frame = client.font.getSplitter().stringWidth(c.getVisualOrderText());
+                if (rows.size() != 1 || frame != v.width)
+                    throw new IllegalStateException("Image frame " + v + " force=" + force + " row=" + proof.size()
+                        + " advance=" + frame + " split=" + rows.size() + " " + c);
+                var line = rows.getFirst();
+                float[] x = {0};
+                line.accept((index, style, cp) -> {
+                    float advance = client.font.getSplitter().stringWidth(
+                        FormattedCharSequence.codepoint(cp, style));
+                    if (ART.equals(style.getFont()) && advance >= 32) {
+                        float expected = view == 0 || checked[0] < 3 ? 0 :
+                            checked[0] < 6 ? v.width - 32 : (v.width - 48) / 2;
+                        if (x[0] != expected) throw new IllegalStateException("Strip " + checked[0]
+                            + " starts at " + x[0] + ", expected " + expected + " in " + v);
+                        checked[0]++;
+                    }
+                    x[0] += advance;
+                    return true;
+                });
+                proof.add(new LineProof(words(line), client.font.getSplitter().stringWidth(body(line)), frame));
+            }
+            if (checked[0] != (view == 0 ? 5 : 7)) throw new IllegalStateException("Missing illustration strips " + v);
+            imageProof.add(proof);
+        }
+        client.options.forceUnicodeFont().set(v.force);
+        lastRevision = job.getIntOr("revision", -1);
+    }
+
+    private void figureTick(Minecraft client) throws java.io.IOException {
+        View v = VIEWS.get(view);
+        if (stage == Stage.FIGURE) {
+            var job = poll(client);
+            if (job == null || job.getIntOr("revision", -1) <= lastRevision
+                    || job.getIntOr("manuscript", -1) != (view == 0 ? 6 : 7)) return;
+            if (v.target == 1 && !client.player.getInventory().contains(stack -> stack.is(Items.WRITTEN_BOOK))) return;
+            inspectView(client, job);
+            if (v.target == 0) {
+                client.gui.hud.getChat().clearMessages(false);
+                client.gui.hud.toggle();
+            }
+            if (v.target == 1) client.gui.setScreen(new BookViewScreen(checkBook(client, job)));
+            stage = Stage.FRAME_FIGURE;
+        } else if (stage == Stage.FRAME_FIGURE && ++screenTicks >= 10) {
+            if (v.target == 0 && !pageOnDisplay(client)) return;
+            if (v.target == 2) {
+                if (!(client.gui.screen() instanceof DialogScreen<?> dialog)) return;
+                var lines = dialogLines(client, dialog, v.width);
+                if (lines.size() != plainRows.size() || lines.stream().anyMatch(l -> l.frameAdvance != v.width || l.left != 0))
+                    throw new IllegalStateException("Illustrated dialog reflow " + lines);
+            }
+            capture(client, "figure-" + v.label);
+            stage = Stage.CAPTURE_FIGURE;
+        } else if (stage == Stage.CAPTURE_FIGURE && screenshotSaved) {
+            if (v.target == 0) client.gui.hud.toggle();
+            if (++view < VIEWS.size()) requestView(client);
+            else {
+                Files.writeString(client.gameDirectory.toPath().resolve("receipt.json"), new Gson().toJson(imageProof));
+                stage = Stage.DONE;
+                client.stop();
+            }
+        }
+    }
+
     private void tick(Minecraft client) {
         try {
             var directory = client.gameDirectory.toPath();
@@ -556,13 +671,20 @@ public final class ClientProof implements ClientModInitializer {
                 throw new IllegalStateException("Typesetting acceptance timed out at stage " + stage);
             }
             if (client.getSingleplayerServer() == null || client.player == null) return;
+            if (stage == Stage.FIGURE || stage == Stage.FRAME_FIGURE || stage == Stage.CAPTURE_FIGURE) {
+                figureTick(client);
+                return;
+            }
             if (stage == Stage.JOINING && client.gui.screen() == null && client.gui.overlay() == null) {
                 if (!client.getResourcePackRepository().getSelectedIds().contains("file/spacing.zip")) {
                     throw new IllegalStateException("The spacing resource pack is inactive");
                 }
                 if (++screenTicks >= 20) {
-                    requestFontCase(client);
-                    stage = Stage.FONT_CASES;
+                    if (Boolean.getBoolean("typesetting.figures")) requestView(client);
+                    else {
+                        requestFontCase(client);
+                        stage = Stage.FONT_CASES;
+                    }
                 }
             } else if (stage == Stage.FONT_CASES && checkFontCase(client)) {
                 if (++fontCase < FONT_CASES.size()) requestFontCase(client);

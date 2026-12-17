@@ -8,6 +8,9 @@ require oria from "../../oria"
 input_dir patterns where
   path := "assets/hyphenation"
 
+input_file figureCatalog where
+  path := "assets/illustrations/glyphs.json"
+
 input_file patternCompiler where
   path := "scripts/patterns.py"
 
@@ -20,7 +23,7 @@ target patternTable pkg : System.FilePath := do
 
 @[default_target]
 lean_lib Typesetting where
-  needs := #[patternTable]
+  needs := #[patternTable, figureCatalog]
 
 lean_lib TypesettingTests where
   roots := #[`TypesettingTests.Solver, `TypesettingTests.Fitness, `TypesettingTests.Revision]

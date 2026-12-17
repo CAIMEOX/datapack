@@ -373,6 +373,99 @@ public def prepare (job : Val (Nbt.Ref Job)) : Prog grade Bool :=
 public def rehyphenate (job : Val (Nbt.Ref Job)) : Prog grade Bool :=
   (build.call job (Oria.Bool.lit true)).orElse (prepare.call job)
 
+-- A style boundary inside a word introduces no new break. A whitespace
+-- run contributes just one ordinary gap, even when two runs meet there.
+@[mcfunction]
+public def runGlue (job : Val (Nbt.Ref Job)) (prior first : Val Int32) :
+    Prog IR.Nbt.copyGrade Int32 := do
+  let count ← Nbt.length job Job.Nbt.boxes
+  if count == 0 then return 0
+  if prior == 6 || first == 6 then return 1
+  if prior == 10 then return 0
+  let east := (prior >= 1 && prior <= 3) || (first >= 1 && first <= 3)
+  if east && prior != 2 && prior != 4 && first != 3 && first != 5 then return 2
+  (Nbt.set job ((Job.Nbt.boxes.at (count-1)).then Box.Nbt.penalty) (.i32 10000)).ignore
+  return 0
+
+-- The supported Latin glyphs use a full pixel for bitmap bold, all
+-- ideographs and Unifont use half. Spaces are normalized separately.
+#guard FontMetrics.repertoire.toList.all fun c =>
+  match FontMetrics.glyph c with
+  | some (n, b, u, f) => c == ' ' || (f == 1 && b == if n == 18 && u == 18 then 1 else 2)
+  | none => false
+
+-- Prefix advances must be changed before slicing at dictionary breaks.
+-- Face 0 follows the client, 1 pins Unifont and 2 pins the normal face.
+@[mcfunction]
+private def styleMetrics (s : Val (Nbt.Ref Scratch)) (size face bold : Val Int32) : Prog grade Unit := do
+  let rec loop (i oldN oldU inc : Val Int32) : Prog grade Unit := do
+    if i >= size then return Val.unit
+    else
+      Task.checkpoint
+      let kind ← s.metrics.kinds[i]
+      if kind == 7 || kind == 8 then Prog.fail
+      let n ← s.metrics.normal[i+1]
+      let u ← s.metrics.uniform[i+1]
+      let step ← (do
+        if n - oldN == 18 && u - oldU == 18 then return bold
+        else return (bold * 2) : Prog .pure Int32)
+      let a := n + inc + step
+      let b := u + (i+1) * bold
+      let left ← (do if face == 1 then return b else return a : Prog .pure Int32)
+      let right ← (do if face == 2 then return a else return b : Prog .pure Int32)
+      (Nbt.set s (Scratch.Nbt.metrics.then (Metrics.Nbt.normal.at (i+1))) (.i32 left)).ignore
+      (Nbt.set s (Scratch.Nbt.metrics.then (Metrics.Nbt.uniform.at (i+1))) (.i32 right)).ignore
+      loop (i+1) n u (inc + step)
+  loop 0 0 0 0
+
+/-- Reuse the plain glyph matcher, pattern trie and tokenizer for an
+authored text run. Preserve its native style on every fragment and suffix. -/
+@[mcfunction]
+public def appendRun (job : Val (Nbt.Ref Job)) (runs : Val (Nbt.Ref (Array Span)))
+    (prior face bold offset : Val Int32) : Prog grade Int32 := do
+  let s ← Nbt.alloc ({} : Scratch)
+  let input := (Nbt.Access.root.at (I32.lit 0)).then Span.Nbt.text
+  (Nbt.sliceString s Scratch.Nbt.page runs input .all).ignore
+  let changed ← (Nbt.copy runs input s Scratch.Nbt.page).isSuccess
+  if changed then Prog.fail
+  let size ← Nbt.stringLength s Scratch.Nbt.page
+  if size == 0 then return prior
+  let valid ← measure.call job s size offset
+  if !valid then return (-1)
+  styleMetrics.call s size face bold
+  let breaks ← Nbt.alloc ({} : Hyphenation.Breaks)
+  Nbt.copy breaks Hyphenation.Breaks.Nbt.letters s (Scratch.Nbt.metrics.then Metrics.Nbt.letters)
+  Nbt.appendReplicate breaks Hyphenation.Breaks.Nbt.weights size (0 : Int32)
+  let language ← job.hyphenation
+  Hyphenation.mark.call breaks language
+  let first ← s.metrics.kinds[0]
+  let before ← runGlue.call job prior first
+  let start ← Nbt.length job Job.Nbt.boxes
+  let scratch ← Nbt.alloc (#[] : Array Int32)
+  let ok ← tokenize.call job s breaks scratch size offset before
+  if !ok then return (-1)
+  let count ← Nbt.length job Job.Nbt.boxes
+  Task.forRange start count fun i => do
+    let box := Job.Nbt.boxes.at i
+    let body := box.then (Box.Nbt.spans.at 0)
+    let text ← Nbt.snapshot job (body.then Span.Nbt.text)
+    (Nbt.copy job body runs (Nbt.Access.root.at 0)).ignore
+    (Nbt.set job (body.then Span.Nbt.text) (.snapshot text)).ignore
+    let flag ← job.boxes[i].flagged
+    let suffix ← Nbt.length job (box.then Box.Nbt.suffix)
+    if flag != 0 && suffix != 0 then
+      let ending := box.then (Box.Nbt.suffix.at 0)
+      (Nbt.copy job ending runs (Nbt.Access.root.at 0)).ignore
+      (Nbt.set job (ending.then Span.Nbt.text) (.literal "-")).ignore
+      let n := I32.lit hyphen.suffixNormal2 + 2 * bold
+      let u := I32.lit hyphen.suffixUniform2 + bold
+      let left ← (do if face == 1 then return u else return n : Prog .pure Int32)
+      let right ← (do if face == 2 then return n else return u : Prog .pure Int32)
+      (Nbt.set job (box.then Box.Nbt.suffixNormal2) (.i32 left)).ignore
+      (Nbt.set job (box.then Box.Nbt.suffixUniform2) (.i32 right)).ignore
+  let tail ← s.metrics.kinds[size-1]
+  return tail
+
 public def register : Datapack.Builder Unit := do
   Datapack.global text
   Datapack.global pages

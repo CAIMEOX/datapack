@@ -446,7 +446,9 @@ public final class Acceptance {
                     if (bit < 0 || bit > 3) return false;
                     inset += 1 << bit;
                 }
-                if (inset != geometry.getCompoundOrEmpty(first + i).getIntOr("indent", -1)) return false;
+                int padding = published.getIntOr("manuscript", -1) >= 6 ? 0
+                    : geometry.getCompoundOrEmpty(first + i).getIntOr("indent", -1);
+                if (inset != padding) return false;
             }
             return true;
         }
@@ -561,6 +563,116 @@ public final class Acceptance {
         test.assertTrue(width == 114 ? full == bodyRows : full * 5 >= bodyRows * 4 && gapSum <= 20 && maxGap <= 10,
             "Visible right margin regressed at " + width + " px");
         test.assertTrue(longest <= 2 && hyphens <= 10, "Excessive hyphenation at " + width + " px");
+    }
+
+    private static boolean hasArt(CompoundTag job, int row) {
+        return job.getListOrEmpty("rendered").getCompoundOrEmpty(row).getListOrEmpty("extra").stream()
+            .anyMatch(s -> ((CompoundTag)s).getStringOr("font", "").equals("typesetting:illustration"));
+    }
+
+    private static void illustrations(GameTestHelper test, ServerPlayer player,
+            net.minecraft.gametest.framework.GameTestSequence sequence) {
+        int[] requested = {-1};
+        var saved = new AtomicReference<CompoundTag>();
+        String line = "{spans:[{text:'A'}]},";
+        String copy = "Bring a torch to the mine and mark the east gate before the next cart arrives.";
+        for (int mode : List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)) {
+            int target = mode == 4 ? 1 : mode == 5 ? 2 : mode == 6 ? 3 : 0;
+            int width = mode == 3 ? 75 : mode == 8 ? 192 : 114;
+            String document = switch (mode) {
+                case 0 -> "[{image:1,spans:[{text:'" + copy + "'}]}]";
+                case 1 -> "[{image:1,side:2,spans:[{text:'" + copy + "'}]}]";
+                case 2 -> "[" + line.repeat(7) + "{image:1,side:3,spans:[{text:'Below'}]}]";
+                case 3 -> "[{image:2,spans:[{text:'Torch'}]}]";
+                case 4 -> "[" + line.repeat(13) + "{image:1,side:2,spans:[{text:'Book'}]}]";
+                case 5 -> "[{spans:[{text:'Gate',bold:true},{text:' Mine ',italic:true}," +
+                    "{type:'object',object:'atlas',atlas:'minecraft:items',sprite:'minecraft:item/diamond'}]}]";
+                case 6 -> "[{spans:[{icon:1},{text:' Gate'}]}]";
+                case 7 -> "[{image:1,spans:[{text:'A'}]},{spans:[{text:'B'}]}]";
+                case 9 -> "[{spans:[{text:'A',bold:true,italic:true},{text:'B',font:'minecraft:uniform'},{text:'矿',bold:true}]}]";
+                case 10 -> "[{spans:[{type:'object',object:'player',player:'OriaPlayer'},{icon:2}]}]";
+                default -> "[{image:2,spans:[{text:'" + copy + " " + copy + "'}]}]";
+            };
+            sequence.thenExecute(() -> {
+                inputs(test, 6, 16, 2, width, 0, 0, target);
+                command(test, null, "data modify storage typesetting:layout input.hyphenation set value 0");
+                command(test, null, "data modify storage typesetting:layout document set value " + document);
+                command(test, player, "function typesetting:document");
+                requested[0] = revision(test);
+                command(test, null, "data modify storage typesetting:layout document set value []");
+            }).thenWaitUntil(() -> test.assertTrue(status(test) >= 3 ||
+                layout(test, "control").getIntOr("delivered", -1) == requested[0], "Waiting for illustrated page"))
+            .thenExecute(() -> {
+                test.assertTrue(status(test) == 2, "Image case " + mode + " failed " + layout(test, "control"));
+                var job = ready(test, requested[0]);
+                var plans = job.getListOrEmpty("lines");
+                test.assertTrue(plans.size() == job.getListOrEmpty("rendered").size(), "Physical row count");
+                if (mode == 0 || mode == 1 || mode == 8) {
+                    int rows = mode == 8 ? 5 : 3, inset = mode == 8 ? 68 : 36;
+                    for (int i = 0; i < rows; i++) {
+                        var row = plans.getCompoundOrEmpty(i);
+                        test.assertTrue(hasArt(job, i) && row.getIntOr("indent", -1) == (mode == 1 ? 0 : inset)
+                            && row.getIntOr("width", -1) == width - inset, "Float " + mode + " row " + i + " " + row);
+                    }
+                    if (plans.size() > rows) test.assertTrue(plans.getCompoundOrEmpty(rows).getIntOr("width", -1) == width,
+                        "Width not restored below figure");
+                } else if (mode == 2 || mode == 4) {
+                    int first = mode == 2 ? 8 : 14;
+                    test.assertTrue(!hasArt(job, first - 1) && hasArt(job, first) && hasArt(job, first + 2),
+                        "Page split an image");
+                    if (mode == 2) test.assertTrue(plans.getCompoundOrEmpty(11).getIntOr("first", -1) == 7,
+                        "Block consumed text");
+                } else if (mode == 3) {
+                    test.assertTrue(plans.size() == 6 && plans.getCompoundOrEmpty(5).getIntOr("width", -1) == 75,
+                        "Overwide word should clear a five-row float");
+                } else if (mode == 5) {
+                    int n = 0, u = 0;
+                    for (var t : job.getListOrEmpty("boxes")) {
+                        var box = (CompoundTag)t;
+                        n += box.getIntOr("normal2", 0) + 2 * box.getIntOr("gap", 0);
+                        u += box.getIntOr("uniform2", 0) + 2 * box.getIntOr("gap", 0);
+                    }
+                    test.assertTrue(n == 124 && u == 96, "Wrong run widths " + n + "/" + u);
+                } else if (mode == 6) test.assertTrue(hasArt(job, 0), "Inline image missing on sign");
+                else if (mode == 9) {
+                    var boxes = job.getListOrEmpty("boxes");
+                    test.assertTrue(boxes.size() == 3 && boxes.getCompoundOrEmpty(0).getIntOr("penalty", 0) == 10000
+                        && boxes.getCompoundOrEmpty(0).getIntOr("normal2", 0) == 14
+                        && boxes.getCompoundOrEmpty(1).getIntOr("normal2", 0) == 8
+                        && boxes.getCompoundOrEmpty(2).getIntOr("uniform2", 0) == 19,
+                        "Word split or glyph advances changed across style boundaries");
+                } else if (mode == 10) {
+                    test.assertTrue(job.getListOrEmpty("boxes").getCompoundOrEmpty(0).getIntOr("normal2", 0) == 16,
+                        "Player head was not measured");
+                } else test.assertTrue(plans.size() == 4 && hasArt(job, 2) && !hasArt(job, 3),
+                    "Next paragraph overlapped the last image strip");
+                System.out.println("TYPESETTING figure " + mode + " passed " + plans.size() + " rows");
+            });
+            if (mode == 2) {
+                sequence.thenExecute(() -> command(test, player, "trigger type.action set 81"))
+                    .thenWaitUntil(() -> test.assertTrue(storage(test, "typesetting:wall").getCompoundOrEmpty("edition")
+                        .getIntOr("page", 0) == 2 && wallContainsLayout(test, player), "Illustration after turning page"));
+            }
+        }
+        sequence.thenExecute(() -> {
+            command(test, player, "function typesetting:illustrated");
+            requested[0] = revision(test);
+        }).thenWaitUntil(() -> test.assertTrue(status(test) >= 3 ||
+            layout(test, "control").getIntOr("delivered", -1) == requested[0], "Waiting for sample"))
+          .thenExecute(() -> {
+              var job = ready(test, requested[0]);
+              test.assertTrue(hasArt(job, 0), "Sample illustration missing");
+              saved.set(job.copy());
+          });
+        for (String malformed : List.of("{image:99,spans:[]}", "{image:'x',spans:[]}", "{spans:[{icon:'x'}]}", "{side:9,image:1,spans:[]}",
+                "{spans:[{text:'A',font:'unknown:missing'}]}", "{spans:[{text:'A',italic:'x'}]}")) {
+            sequence.thenExecute(() -> {
+                command(test, null, "data modify storage typesetting:layout document set value [" + malformed + "]");
+                command(test, player, "function typesetting:document");
+            }).thenWaitUntil(() -> test.assertTrue(status(test) != 1, "Waiting for rejected figure"))
+              .thenExecute(() -> test.assertTrue(status(test) == 3 && saved.get().equals(layout(test, "published")),
+                  "Bad document replaced the publication: " + malformed));
+        }
     }
 
     private static void press(GameTestHelper test) {
@@ -1080,7 +1192,8 @@ public final class Acceptance {
             test.assertTrue(action.orElseThrow() instanceof net.minecraft.network.chat.ClickEvent.RunCommand click &&
                 click.command().equals("trigger type.action set 90"), "Book input language did not reach the player trigger");
             System.out.println("TYPESETTING book input, Han, blank rows, English/Latin hyphens, wall paging and rejection passed");
-        })
-            .thenSucceed();
+        });
+        illustrations(test, player, sequence);
+        sequence.thenSucceed();
     }
 }

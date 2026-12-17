@@ -21,6 +21,8 @@ The menu lets you try the same typesetting job on different surfaces.
 3. Select **印成书** to receive a signed book, or **对话框** for a justified paragraph with a common left edge. **路牌短稿** lets you compare **普通牌** with **悬挂牌**. **英文断词** adds an authored break between `be` and `fore` with a conditional hyphen.
 4. Select **输入纯文本 → 试排 Lorem ipsum** to print the full 69-word sample. Compare **书宽 114 px** and **窄栏 75 px**. Use **公告上一页** and **公告下一页** to read the rest of the wall. The press menu shows the current page and total.
 
+5. Select **图文示例** to try illustrated paragraphs. [Artwork and authoring guide](#illustrated-documents)
+
 ### Paste your own text
 
 Any player can select **输入纯文本 → 领取书与笔**, paste text into the writable book, and choose **完成**. For long paragraphs, continue on the next book page at a word or Han-character boundary. The press joins the pages and reflows the whole paragraph. Enter a newline to start a new paragraph. Keep the book in your main hand and select **排印手稿**. For a specific hyphenation language, open **输入纯文本**, select **美式英语**, **拉丁语** or **只按词分行**, then click **排印手稿** in that form. The press keeps the original book in your hand.
@@ -66,8 +68,8 @@ The editable settings are in `storage typesetting:layout input`. Set the fields 
 
 | Input field | Values |
 |---|---|
-| `manuscript` | 0 English, 1 mixed dispatch, 2 short sign, 3 discretionary English, 4 custom measured boxes, 5 captured plain text |
-| `hyphenation` | Plain text only. 0 disables automatic word-internal hyphens, 1 uses American English (default), 2 uses Latin. |
+| `manuscript` | 0 English, 1 mixed dispatch, 2 short sign, 3 discretionary English, 4 custom measured boxes, 5 captured plain text, 6 illustrated document, 7 illustrated sample |
+| `hyphenation` | Plain text and illustrated documents. 0 disables automatic word-internal hyphens, 1 uses American English (default), 2 uses Latin. |
 | `quantity` | 1–999. Used in the mixed dispatch. |
 | `profile` | 0 normal, 1 Force Uniform, 2 compatible |
 | `width` | Inner width for the wall or dialog, initially 114 |
@@ -86,6 +88,55 @@ function typesetting:text
 Use `function typesetting:from_book` as a player to submit their main-hand writable book. For either entry, the server measures and segments the original strings when the job runs. Horizontal whitespace collapses to a word gap. Newlines and interior blank lines survive reflow across input pages. Han characters permit breaks without inserted word spaces. Opening and closing Chinese punctuation stay with the adjacent text. TeX hyphenation patterns supply discretionary breaks in alphabetic runs. A soft hyphen (U+00AD) also marks a discretionary break. A hyphen suffix appears only if the solver chooses that break. [Tokenizer](Typesetting/Plain.lean) · [Pattern sources and notices](assets/hyphenation)
 
 Plain input covers printable ASCII, Latin-1 letters, selected additional Latin letters and punctuation, and Han U+3400–4DBF and U+4E00–9FFF. The source limit is 4,096 UTF-16 units including separators between book pages. A job admits up to 256 boxes including discretionary fragments. On a rejected plain draft, `control.problem` distinguishes an unsupported glyph (1), excess boxes (2), missing or empty text (3), and excess source length (4). `control.failedAt` gives the zero-based UTF-16 offset for tokenizer errors. A word with no legal break that fits the measure can still fail in the solver, which reports a box index.
+
+### Illustrated documents
+
+Choose **图文示例** in the press menu or run `/trigger type.action set 24` near the press. The example works on the wall, in a written book and in a dialog. The equivalent operator entry is `/function typesetting:illustrated`. Install the matching resource pack for the bitmap strips and inline icons.
+
+[192 px wall](docs/figure-wide.png) · [75 px wall](docs/figure-narrow.png) · [114 px book](docs/figure-book.png) · [Dialog](docs/figure-dialog.png) · [Force Uniform](docs/figure-uniform.png)
+
+The `document` entry freezes an ordered list of paragraphs. Each paragraph has an array of styled runs and, optionally, one picture at its start. The server measures the runs, applies the selected hyphenation patterns and runs the same line solver on each paragraph. Both client fonts share the breakpoints and image coordinates in profile 2. Whole-pixel word glue remains available. Letter tracking stays disabled for authored spans.
+
+~~~mcfunction
+data modify storage typesetting:layout input merge value {target:2,width:114,profile:2,hyphenation:1}
+data modify storage typesetting:layout document set value [{image:1,side:1,spans:[{text:"East Gate",bold:true,color:"dark_aqua"},{text:" Take the bridge by the river. Follow the rail to the "},{text:"mine.",italic:true}]}]
+data modify storage typesetting:layout document append value {image:4,side:2,spans:[{text:"归途 ",bold:true,color:"gold"},{icon:1},{text:" 沿铁轨返回，把地图交给守夜人。"},{text:" North Gate",font:"minecraft:uniform",italic:true}]}
+data modify storage typesetting:layout document append value {image:5,side:3,spans:[{text:"Village Press",italic:true}]}
+function typesetting:document
+~~~
+
+Use a new paragraph for a hard break. An empty `spans:[]` reserves a blank line or prints a standalone figure. Spaces between text runs are explicit. For example, `{text:"north"}` followed by `{text:"bound",italic:true}` keeps the word together. Dictionary matching is local to each run. The same character repertoire as plain input applies. Each document admits up to 4,096 text UTF-16 units, 256 measured boxes and 256 physical rows including padding. Failure code 5 reports a zero-based paragraph index and preserves the previous publication.
+
+| Run | Native input |
+|---|---|
+| Text | `{text:"Mine",bold:true,italic:true,color:"gold"}`. Optional font IDs are `minecraft:default`, `minecraft:uniform` and `typesetting:normal`. |
+| Item | `{type:"object",object:"atlas",atlas:"minecraft:items",sprite:"minecraft:item/diamond"}` |
+| Block | `{type:"object",object:"atlas",atlas:"minecraft:blocks",sprite:"minecraft:block/diamond_block"}` |
+| Player | `{type:"object",object:"player",player:"OriaPlayer"}` |
+| Inline bitmap | `{icon:1}` or `{icon:2}` for the same 10 px star at two baseline offsets. |
+
+Pass native objects directly without a dummy text field. Use the measured `custom` entry for arbitrary fonts. [Lean authoring types and sample](Typesetting/RichText.lean) · [Document compositor](Typesetting/Document.lean)
+
+#### Picture placement and pagination
+
+`image` is a one-based figure ID. The built-in figures are mountain views at 32×24, 64×48 and 16×12 (IDs 1–3), a 32×24 village (4) and a 48×7 divider (5). Omit `image` for full-width text. Use `side:1` for left, `side:2` for right or `side:3` for a centered block. The optional `gap` and `bottom` settings accept 0–32 logical pixels and default to 4 and 2. Figure geometry replaces manual inset settings for illustrated documents.
+
+A figure reserves `ceil((height + bottom) / pitch)` physical rows. Pitch is 10 px on the wall and 9 px in a book or dialog. A left or right float reduces those rows by `width + gap`. A 64×48 picture in a 192 px wall column leaves 124 px for the first five lines. A paragraph that ends early still reserves the remaining image rows. When the reduced measure cannot fit the paragraph, the solver retries at full width below the figure. Bands longer than eight rows use block placement. An image wider than the column or taller than a page is rejected.
+
+The compositor moves an entire figure to the next page when necessary. Each physical row has a plan and a rendered component, including rows reserved for a block or a page break. Such rows have `first == stop`. Text row indices address the whole document. Their `indent` records the body origin. The rendered rows already include the complete image and margins, so wall paging never adds the indent twice. Both sign types accept inline icons only.
+
+The same bitmap is split at each target's native line pitch. On paper, white foreground on illustration and object components preserves their colors against the book's black default ink. The picture and text share one wall display. [Placement and bounds](Typesetting/Figures.lean) · [Full-width case](TypesettingTests/Revision.lean)
+
+#### Add artwork
+
+Place an original PNG in `assets/illustrations/` and append its entry to [catalog.json](assets/illustrations/catalog.json). The width includes the bitmap font's one-pixel trailing advance. The icon ascent determines the baseline. Keep inline art within seven pixels above and two below the baseline. The compiler uses Pillow for nearest-neighbor sampling and transparent padding. It emits matching font providers, textures and [glyph metadata](assets/illustrations/glyphs.json). These outputs are checked in, so regular builds do not require Pillow.
+
+~~~sh
+python3 scripts/illustrations.py
+lake build +Typesetting:datapackZip resourcePackZip
+~~~
+
+Install both archives and reprint after changing the catalog. Dimensions are compiled into the resource pack. The datapack selects registered artwork at runtime.
 
 ### Supply measured and styled runs
 
@@ -141,7 +192,7 @@ An edit, a missing cache or an intervening publication of a different manuscript
 Run `lake build TypesettingTests.Revision` to check the proof against
 `Typesetting.game`. The invariant requires a decodable control document and, when
 status is 2, the same revision in the published document. The first-load control
-initializer establishes it. The verifier generates sixteen source obligations for
+initializer establishes it. The verifier generates eighteen source obligations for
 the shipping registrations, retaining both load hooks.
 
 Five destination entries share the contract of `Press.output` for targets 0–4.
@@ -151,7 +202,7 @@ is synchronous. A pending match admits the result update, a pending mismatch
 requeues, and an inactive request leaves the state alone. The proof of the ready
 write uses disjoint storage paths to retain the revision in the published copy.
 The arena snapshot, solver, native scheduling, result copy and diagnostic operations
-have explicit contracts. The two load hooks, tick hook and seven other public
+have explicit contracts. The two load hooks, tick hook and nine other public
 entries remain the complementary obligations of the pack-level theorem.
 
 Ticket equality identifies a submission generation when fewer than 2,147,483,647
@@ -288,6 +339,7 @@ Run the shared launcher once to populate its Loom cache. The client check then s
 
 ~~~sh
 python3 scripts/client_proof.py .lake/build/datapack-zips/Typesetting/Typesetting.game.zip .lake/visual-check
+python3 scripts/client_proof.py .lake/build/datapack-zips/Typesetting/Typesetting.game.zip .lake/figure-check --figures
 ~~~
 
 The client installs the built resource ZIP, interacts with the press, opens its controls, clicks the book action and checks the signed book's pages. It compares the real dialog widget's drawn text and pixel widths with the published plan for all three font profiles under both client settings. The `font-cases.json` receipt records visible advance, total frame advance and the actual left coordinate. The fixtures include a natural final line, exact fit, discretionary hyphen, fractional CJK bold advance, opposite stretch and shrink in the two font settings, and a blank line at the maximum measure. Use `--resource-pack PATH` to exercise a particular matching archive. To extend the checked-in font table, edit `scripts/font_corpus.txt` and run `scripts/font_metrics.py` with the pinned client JAR, asset index and asset object directory. Run `python3 scripts/font_metrics.py --help` for its optional measurement audit. Only regeneration requires Pillow.

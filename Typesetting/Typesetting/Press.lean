@@ -59,6 +59,12 @@ public def output (target : Val Int32) := selectOption Workflow.Input.Nbt.target
 @[mcfunction, expose] public def sign := output.call 3
 @[mcfunction, expose] public def hanging := output.call 4
 
+@[mcfunction]
+public def document := selectOption Workflow.Input.Nbt.manuscript 6
+
+@[mcfunction]
+public def illustrated := selectOption Workflow.Input.Nbt.manuscript 7
+
 /-- Submit the native measured boxes from typesetting:layout custom to the chosen output. -/
 @[mcfunction]
 public def custom := show Prog _ Unit from do
@@ -133,6 +139,7 @@ private def menuChoices : Array MenuChoice := #[
   choice 10 "公告墙" wall.call, choice 11 "印成书" book.call, choice 12 "对话框" dialog.call,
   choice 13 "普通牌" sign.call, choice 14 "悬挂牌" hanging.call,
   choice 70 "输入纯文本" Editor.openForm.call, choice 72 "排印手稿" fromBook.call,
+  choice 24 "图文示例" illustrated.call,
   choice 80 "公告上一页" (turnPage (-1)), choice 81 "公告下一页" (turnPage 1)]
 
 private theorem menuCodesDistinct : (menuChoices.toList.map (·.code)).Nodup := by decide
@@ -293,6 +300,8 @@ private def processTicket (rev : Val Int32) := show Prog _ Unit from do
     else if problem == 2 then (Tellraw.text .self "稿件超过 256 个断行片段，请分次排印。").ignore
     else if problem == 3 then (Tellraw.text .self "请提交至少含一个可见字符的纯文本。").ignore
     else if problem == 4 then (Tellraw.text .self "正文超过 4096 个 UTF-16 单元，请分次排印。").ignore
+    else if problem == 5 then (Tellraw.send .self (nbt% {text:"图文稿无法排印。请检查段落编号 ",
+      extra:[{nbt:"control.failedAt",storage:"typesetting:layout"},{text:" 的文字、图号和栏宽。告示牌只支持行内图标。"}]})).ignore
     else (Tellraw.text .self "文字块无法放入当前栏宽，或稿件参数无效。请检查字宽、缩进或断词设置。").ignore
   else if outcome == 4 then
     (Tellraw.text .self "排版未送达。墙和牌需要已安装的印刷台及可用位置，书和对话框需要接收玩家。").ignore
@@ -341,6 +350,8 @@ public def register : Datapack.Builder Unit := do
   Datapack.entry "remove" Scene.remove.ref
   Datapack.entry "apply" applyDraft.ref
   Datapack.entry "custom" custom.ref
+  Datapack.entry "document" document.ref
+  Datapack.entry "illustrated" illustrated.ref
   Datapack.entry "text" text.ref
   Datapack.entry "from_book" fromBook.ref
   Datapack.entry "wall" wall.ref

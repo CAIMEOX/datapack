@@ -28,6 +28,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("pack", type=Path, help="Built Typesetting data pack ZIP")
     parser.add_argument("output", type=Path, help="New directory to save client log, receipt and screenshot")
+    parser.add_argument("--figures", action="store_true", help="Check illustrated wall, dialog and book layouts")
     parser.add_argument("--resource-pack", type=Path, help="Install this font ZIP (defaults to the Lake build)")
     parser.add_argument("--java-home", type=Path, default=os.environ.get("ORIA_PLAY_JAVA_HOME")
                         or os.environ.get("JAVA_HOME") or "/opt/homebrew/opt/openjdk@25")
@@ -64,7 +65,7 @@ def main():
     cache = play / ".gradle/loom-cache"
     window_flags = ["-XstartOnFirstThread"] if sys.platform == "darwin" else []
     command = [
-        java_bin / "java", *window_flags, "-Xmx1500m", "-Dfabric.development=true",
+        java_bin / "java", *window_flags, f"-Dtypesetting.figures={args.figures}", "-Xmx1500m", "-Dfabric.development=true",
         "-Dfabric.defaultModDistributionNamespace=official", "-Dfabric.defaultMixinRemapType=static",
         f"-Djava.library.path={cache / 'natives/26.3'}", f"-Dlog4j.configurationFile={cache / 'log4j.xml'}",
         "-classpath", classpath, "net.fabricmc.loader.impl.launch.knot.KnotClient",
@@ -75,6 +76,13 @@ def main():
     with log.open("wb") as stream:
         result = subprocess.run(command, cwd=output, stdout=stream, stderr=subprocess.STDOUT, timeout=220)
     receipt = output / "receipt.json"
+    if args.figures:
+        shots = [output / "screenshots" / f"typesetting-figure-{view}.png"
+                 for view in ("wide", "narrow", "dialog", "uniform", "book")]
+        if result.returncode or not receipt.is_file() or not all(p.is_file() for p in shots):
+            raise SystemExit(f"Illustration acceptance failed. See {log}")
+        print(f"Illustration receipts and screenshots saved under {output}")
+        return
     screenshots = [output / "screenshots" / f"typesetting-{name}.png"
                    for name in ("wall", "menu", "dialog", "english-114", "english-192",
                                 "plain-editor", "lorem-114", "lorem-75", "lorem-last", "lorem-book",

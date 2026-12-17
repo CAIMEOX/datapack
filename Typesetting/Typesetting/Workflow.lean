@@ -1,5 +1,9 @@
 module
 
+public import Typesetting.Document
+public import Typesetting.RichText
+meta import Typesetting.Document
+meta import Typesetting.RichText
 public import Typesetting.Manuscript
 public import Typesetting.Plain
 public import Typesetting.Render
@@ -107,7 +111,7 @@ public def submit := show Prog _ Int32 from do
   let centered ← (do
     if t == 3 || t == 4 then return (1 : Val Int32) else return 0 : Prog .pure Int32)
   (Nbt.set pending Job.Nbt.centered (.i32 centered)).ignore
-  if t == 0 then
+  if t == 0 && id < 6 then
     (Nbt.set pending Job.Nbt.inset (.i32 indent)).ignore
     (Nbt.set pending Job.Nbt.insetLines (.i32 rows)).ignore
   else
@@ -118,9 +122,9 @@ public def submit := show Prog _ Int32 from do
   (Nbt.set control Control.Nbt.problem (.i32 0)).ignore
   (Nbt.clear pending Job.Nbt.boxes).ignore
   (Nbt.clear pending Job.Nbt.sourcePages).ignore
-  if t < 0 || t > 4 || id < 0 || id > 5 || qty < 1 || qty > 999 || font < 0 || font > 2 ||
-      (id == 5 && (language < 0 || language > 2)) ||
-      w < 1 || w > 256 || (t == 0 && (indent < 0 || indent >= w || rows < 0 || rows > 8)) then
+  if t < 0 || t > 4 || id < 0 || id > 7 || qty < 1 || qty > 999 || font < 0 || font > 2 ||
+      (id >= 5 && (language < 0 || language > 2)) ||
+      w < 1 || w > 256 || (t == 0 && id < 6 && (indent < 0 || indent >= w || rows < 0 || rows > 8)) then
     (Nbt.set control Control.Nbt.status (.i32 3)).ignore
   else
     if id == 4 then
@@ -130,6 +134,17 @@ public def submit := show Prog _ Int32 from do
         return rev
       captureBoxes.call n
     else if id == 5 then (Nbt.copy pending Job.Nbt.sourcePages Plain.pages Nbt.Access.root).ignore
+    else if id >= 6 then
+      -- The worker must never consult a mutable document after submission.
+      let target : DataTarget := .storage "typesetting:layout"
+      let path := (Nbt.Path.key "pending").field "boxes"
+      if id == 7 then
+        (Data.modify target path .set (.ofNbt RichText.sample)).ignore
+      else (Data.modify target path .set (.from target (some (.key "document")))).ignore
+      let n ← (Nbt.length pending Job.Nbt.boxes).getD (I32.lit 0)
+      if n < 1 || n > 256 then
+        (Nbt.set control Control.Nbt.status (.i32 3)).ignore
+        return rev
     (Nbt.set control Control.Nbt.status (.i32 1)).ignore
     wake
   return rev
@@ -284,6 +299,11 @@ private def plainLayout (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
 @[mcfunction]
 private def typeset (job : Val (Nbt.Ref Job)) : Prog grade Bool := do
   let id ← job.manuscript
+  if id >= 6 then
+    (Nbt.set job Job.Nbt.problem (.i32 5)).ignore
+    let ok ← Document.compose.call job
+    if ok then (Nbt.set job Job.Nbt.problem (.i32 0)).ignore
+    return ok
   if id == 5 then
     let ok ← plainLayout.call job
     if ok then Plain.stamp job

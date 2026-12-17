@@ -4,6 +4,7 @@ public import Typesetting
 public import Oria.Verification.EntryPoints
 public import Oria.Verification.Nbt
 import all Typesetting.Press
+import all Typesetting.Figures
 meta import Typesetting
 meta import Oria.Verification.Storage
 meta import Oria.Verification.Tactics
@@ -377,5 +378,27 @@ public theorem registered_revision {W : Type} {base : Model (Store W)} {depth : 
     first | unfold Press.wall | unfold Press.book | unfold Press.dialog | unfold Press.sign | unfold Press.hanging
     apply outputCall (observe_nat ctx _)
     exact submitOutput _ (by decide) (by decide) s before
+
+section
+open Typesetting.Figures
+
+/-- With no occupied rows the staged geometry function satisfies every
+postcondition of the full-width slot at x = 0, at every valid row. -/
+public theorem no_figure {σ : Type} (m : Model σ) (ctx : Context σ) (s : σ)
+    (width row : Val Int32) (shape : Val Typesetting.Figures.Shape) (i : Int32)
+    (empty : observe ctx (Typesetting.Figures.Shape.Obj.Field.rows shape) = some (.i32 0))
+    (current : observe ctx row = some (.i32 i)) (valid : 0 ≤ i) :
+    ∀ Q, Satisfies (denote m ctx ((LineSlot.Obj.Ctor.mk 0 width 0).bind fun v => Prog.pure v)) Q s →
+      Satisfies (denote m ctx (slot width shape row)) Q s := by
+  intro Q full
+  unfold slot
+  erw [denote_castGrade]
+  apply branch_wp (b := true)
+  · rw [observe_le, empty, current]
+    change some (Value.bool (decide ((0 : Int32) ≤ i))) = some (.bool true)
+    simp [valid]
+  · exact full
+
+end
 
 end Typesetting.Verification

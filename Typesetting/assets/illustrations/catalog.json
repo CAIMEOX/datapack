@@ -1,0 +1,13 @@
+{
+  "figures": [
+    {"file":"pass.png","width":32,"height":24},
+    {"file":"pass.png","width":64,"height":48},
+    {"file":"pass.png","width":16,"height":12},
+    {"file":"village.png","width":32,"height":24},
+    {"file":"divider.png","width":48,"height":7}
+  ],
+  "icons": [
+    {"file":"star.png","width":10,"height":7,"ascent":7},
+    {"file":"star.png","width":10,"height":7,"ascent":6}
+  ]
+}

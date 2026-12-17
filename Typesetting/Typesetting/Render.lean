@@ -27,6 +27,10 @@ private def spans (box : Val Int32) := (Job.Nbt.boxes.at box).then Box.Nbt.spans
 private def suffix (box : Val Int32) := (Job.Nbt.boxes.at box).then Box.Nbt.suffix
 private def extra (row : Val Int32) := (Job.Nbt.rendered.at row).then TextLine.Nbt.extra
 
+/-- An unbreakable, exactly measured spacer on the physical output row. -/
+public def pad (job : Val (Nbt.Ref Job)) (row pixels : Val Int32) : Prog IR.Nbt.copyGrade Unit := do
+  if pixels > 0 then Nbt.appendFrom job (extra row) spacing (Nbt.Access.root.at pixels)
+
 -- Both fonts use the same two banks of private-use characters. Their providers
 -- activate exactly one bank for the viewing client's font setting. Each bit is
 -- a nonnegative power of two, starting at half a logical pixel.
@@ -260,7 +264,8 @@ private structure Edition where
   deriving Nbt.Repr
 
 private def edition : Nbt.Global Edition := Nbt.Global.init "wall" (.key "edition") {}
-private abbrev rowsPerPanel : Int32 := 8
+public abbrev rowsPerPanel : Int32 := 8
+public abbrev rowsPerPage : Int32 := 14
 
 @[mcfunction]
 private def document (start stop : Val Int32) (wallMode : Val Int32) :
@@ -270,13 +275,13 @@ private def document (start stop : Val Int32) (wallMode : Val Int32) :
     if i >= stop then return Val.unit
     if i > start then
       Nbt.append doc TextLine.Nbt.extra (.literal lineBreak)
-    if wallMode != 0 then
+    if wallMode == 1 || wallMode == 2 then
       let indent ← (do
         if wallMode == 2 then Nbt.readI32 edition ((Edition.Nbt.lines.at i).then Line.Nbt.indent)
         else Nbt.readI32 published ((Job.Nbt.lines.at i).then Line.Nbt.indent) : Prog IR.Nbt.readGrade Int32)
       if indent > 0 then
         Nbt.appendFrom doc TextLine.Nbt.extra spacing (Nbt.Access.root.at indent)
-    if wallMode == 2 then
+    if wallMode >= 2 then
       (Nbt.appendAll doc TextLine.Nbt.extra edition ((Edition.Nbt.rows.at i).then TextLine.Nbt.extra)).ignore
     else (Nbt.appendAll doc TextLine.Nbt.extra published (extra i)).ignore
     addRows (i + 1)
@@ -299,7 +304,29 @@ private def titleIndex := show Prog _ Int32 from do
 
 @[mcfunction]
 private def pageEnd (first count : Val Int32) : Prog .pure Int32 := do
-  if first + 14 < count then return first + 14 else return count
+  if first + I32.lit rowsPerPage < count then return first + I32.lit rowsPerPage else return count
+
+-- The book GUI tints every unstyled glyph black, including atlas sprites.
+-- Color only the image runs in the native output. Keep the persisted layout
+-- and the author's foreground text unchanged. This adapter never suspends.
+private def paper : DataTarget := .storage "typesetting:output"
+
+private def bookInk (content : Val (Nbt.Ref BookContent)) := show Prog _ Nbt.Data from do
+  let key : Nbt.Query := .key "book"
+  (Data.remove paper key).ignore
+  Nbt.store content .root paper key
+  let count ← Nbt.length content BookContent.Nbt.pages
+  -- A modifying filter can create a new matching compound. Guard each
+  -- page independently to avoid inserting an empty object on text pages.
+  Oria.Std.forRange 0 count fun i => do
+    let runs := ((key.field "pages").at (.dynamic i)).field "extra"
+    for pattern in [nbt% {font:"typesetting:illustration"}, nbt% {type:"object"}] do
+      let art := runs.child (.matching (.static pattern))
+      Execute.forEach [.when (.data paper art)] do
+        (Data.modify paper (art.field "color") .set (.ofNbt "white")).ignore
+  let snapshot ← Data.readOne paper (some key)
+  (Data.remove paper key).ignore
+  return snapshot
 
 /-- Give the requesting player a book containing the complete layout. -/
 @[mcfunction]
@@ -315,10 +342,14 @@ public def book := show Prog _ Bool from do
     Nbt.appendFrom content BookContent.Nbt.pages page Nbt.Access.root
     pages stop
   pages 0
-  let snapshot ← Nbt.snapshot content Nbt.Access.root
-  let payload : Compound := .dynamic (Nbt.asData snapshot)
+  let source ← published.manuscript
+  let payload ← (do
+    if source >= 6 then bookInk content
+    else
+      let snapshot ← Nbt.snapshot content .root
+      Nbt.forget (Nbt.asData snapshot) : Prog _ Nbt.Data)
   (Give.to .self { id := "minecraft:written_book", components :=
-    [.set "minecraft:written_book_content" ((Oria.Command.encode payload).fragment)] }).isSuccess
+    [.set "minecraft:written_book_content" (Nbt.native payload)] }).isSuccess
 
 /-- The client centers each complete line frame. Explicit newlines separate frames.
 The widget adds four logical pixels on each side of the solver's inner measure. -/
@@ -392,10 +423,15 @@ private def drawPanel (page count width mode : Val Int32) := show Prog _ Bool fr
 public def wall := show Prog _ Bool from do
   let count ← Nbt.length published Job.Nbt.rendered
   let width ← published.width
-  let ok ← drawPanel.call 1 count width 1
+  -- Illustrated rows already include the image and both margins. Remember
+  -- that fact in the wall edition even when another target is published.
+  let id ← published.manuscript
+  let mode ← (do if id >= 6 then return (0 : Val Int32) else return 1 : Prog .pure Int32)
+  let ok ← drawPanel.call 1 count width mode
   if ok then
     let pages ← (count + I32.lit rowsPerPanel - 1) / I32.lit rowsPerPanel
-    (Nbt.copy edition Edition.Nbt.lines published Job.Nbt.lines).ignore
+    if id >= 6 then (Nbt.clear edition Edition.Nbt.lines).ignore
+    else (Nbt.copy edition Edition.Nbt.lines published Job.Nbt.lines).ignore
     (Nbt.copy edition Edition.Nbt.rows published Job.Nbt.rendered).ignore
     (Nbt.set edition Edition.Nbt.width (.i32 width)).ignore
     (Nbt.set edition Edition.Nbt.pageCount (.i32 pages)).ignore
@@ -410,7 +446,9 @@ public def turnPage (step : Val Int32) := show Prog _ Unit from do
   if next < 1 || next > pages then return Val.unit
   let count ← Nbt.length edition Edition.Nbt.rows
   let width ← edition.width
-  let ok ← drawPanel.call next count width 2
+  let plans ← Nbt.length edition Edition.Nbt.lines
+  let mode ← (do if plans == 0 then return (3 : Val Int32) else return 2 : Prog .pure Int32)
+  let ok ← drawPanel.call next count width mode
   if ok then (Nbt.set edition Edition.Nbt.page (.i32 next)).ignore
 
 @[mcfunction]

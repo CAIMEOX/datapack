@@ -1,0 +1,131 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_1_wall.png",
+      "height": 10,
+      "ascent": 7,
+      "chars": [
+        "\ue300",
+        "\ue301",
+        "\ue302"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_1_page.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\ue303",
+        "\ue304",
+        "\ue305"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_2_wall.png",
+      "height": 10,
+      "ascent": 7,
+      "chars": [
+        "\ue306",
+        "\ue307",
+        "\ue308",
+        "\ue309",
+        "\ue30a"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_2_page.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\ue30b",
+        "\ue30c",
+        "\ue30d",
+        "\ue30e",
+        "\ue30f",
+        "\ue310"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_3_wall.png",
+      "height": 10,
+      "ascent": 7,
+      "chars": [
+        "\ue311",
+        "\ue312"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_3_page.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\ue313",
+        "\ue314"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_4_wall.png",
+      "height": 10,
+      "ascent": 7,
+      "chars": [
+        "\ue315",
+        "\ue316",
+        "\ue317"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_4_page.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\ue318",
+        "\ue319",
+        "\ue31a"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_5_wall.png",
+      "height": 10,
+      "ascent": 7,
+      "chars": [
+        "\ue31b"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/figure_5_page.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\ue31c"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/icon_1.png",
+      "height": 7,
+      "ascent": 7,
+      "chars": [
+        "\ue31d"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "typesetting:font/icon_2.png",
+      "height": 7,
+      "ascent": 6,
+      "chars": [
+        "\ue31e"
+      ]
+    }
+  ]
+}

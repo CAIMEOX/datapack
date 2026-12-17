@@ -1,0 +1,83 @@
+{
+  "figures": [
+    {
+      "width": 32,
+      "height": 24,
+      "wall": [
+        "\ue300",
+        "\ue301",
+        "\ue302"
+      ],
+      "page": [
+        "\ue303",
+        "\ue304",
+        "\ue305"
+      ]
+    },
+    {
+      "width": 64,
+      "height": 48,
+      "wall": [
+        "\ue306",
+        "\ue307",
+        "\ue308",
+        "\ue309",
+        "\ue30a"
+      ],
+      "page": [
+        "\ue30b",
+        "\ue30c",
+        "\ue30d",
+        "\ue30e",
+        "\ue30f",
+        "\ue310"
+      ]
+    },
+    {
+      "width": 16,
+      "height": 12,
+      "wall": [
+        "\ue311",
+        "\ue312"
+      ],
+      "page": [
+        "\ue313",
+        "\ue314"
+      ]
+    },
+    {
+      "width": 32,
+      "height": 24,
+      "wall": [
+        "\ue315",
+        "\ue316",
+        "\ue317"
+      ],
+      "page": [
+        "\ue318",
+        "\ue319",
+        "\ue31a"
+      ]
+    },
+    {
+      "width": 48,
+      "height": 7,
+      "wall": [
+        "\ue31b"
+      ],
+      "page": [
+        "\ue31c"
+      ]
+    }
+  ],
+  "icons": [
+    {
+      "width": 10,
+      "glyph": "\ue31d"
+    },
+    {
+      "width": 10,
+      "glyph": "\ue31e"
+    }
+  ]
+}
