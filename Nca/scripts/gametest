@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Exercise the shipping ZIP in a disposable vanilla GameTest world."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--no-build", action="store_true")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+oria = root.parent.parent / "oria"
+lock = json.loads((oria / "minecraft-26.3.lock.json").read_text())
+jar = Path(os.environ.get("ORIA_SERVER_JAR", oria / ".lake/minecraft/server-26.3.jar")).resolve()
+if hashlib.sha1(jar.read_bytes()).hexdigest() != lock["server"]["sha1"]:
+    raise SystemExit("Use the Minecraft 26.3 server pinned by Oria")
+if not args.no_build:
+    subprocess.run(["lake", "build", "+Nca:datapackZip"], cwd=root, check=True)
+pack = root / ".lake/build/datapack-zips/Nca/Nca.game.zip"
+with zipfile.ZipFile(pack) as z:
+    tick, = json.loads(z.read("data/minecraft/tags/function/tick.json"))["values"]
+
+java = os.environ.get("ORIA_JAVA") or shutil.which("java", path="/opt/homebrew/opt/openjdk@25/bin") or shutil.which("java")
+javac = os.environ.get("ORIA_JAVAC", str(Path(java).with_name("javac")))
+bundle = root / ".lake/minecraft"
+bundle.mkdir(exist_ok=True)
+subprocess.run([java, "-DbundlerMainClass=", f"-DbundlerRepoDir={bundle}", "-jar", jar],
+               cwd=bundle, check=True, stdout=subprocess.DEVNULL)
+run = Path(tempfile.mkdtemp(prefix="test.", dir=root / ".lake"))
+print(f"GameTest output in {run}", flush=True)
+cp = os.pathsep.join(map(str, [run, bundle / "versions/26.3/server-26.3.jar",
+                              *sorted((bundle / "libraries").rglob("*.jar"))]))
+subprocess.run([javac, "-proc:none", "-cp", cp, "-d", run, root / "integration/Acceptance.java"],
+               cwd=run, check=True)
+packs = run / "packs"
+driver = packs / "driver"
+ns = driver / "data/nca_test"
+(ns / "structure").mkdir(parents=True)
+(ns / "test_instance").mkdir()
+(driver / "pack.mcmeta").write_text(json.dumps({
+    "pack": {"description": "NCA test", "min_format": 121, "max_format": 121}}))
+shutil.copyfile(root / "integration/room.nbt", ns / "structure/room.nbt")
+(ns / "test_instance/experiment.json").write_text(json.dumps({
+    "type": "minecraft:function", "function": "nca_test:experiment", "structure": "nca_test:room",
+    "environment": "minecraft:default", "max_ticks": 2000, "setup_ticks": 3, "required": True}))
+shutil.copyfile(pack, packs / pack.name)
+log = run / "server.log"
+with log.open("w") as f:
+    result = subprocess.run([java, "-Xmx2G", f"-Dnca.tick={tick}",
+        f"-Dnca.reference={root / 'integration/reference.json'}", "-cp", cp, "Acceptance",
+        "--packs", packs, "--tests", "nca_test:experiment", "--report", run / "report.xml",
+        "--universe", run / "world", "--verify", "false", "--repeatCount", "1"],
+        cwd=run, stdout=f, stderr=subprocess.STDOUT, timeout=210)
+lines = log.read_text().splitlines()
+issues = [s for s in lines if any(key in s for key in ("Serialization errors", "Failed to load function",
+    "Command execution stopped due to limit", "Failed to load registry", "Failed to parse", "duplicate UUID"))]
+for s in lines:
+    if "NCA_" in s or "required tests" in s:
+        print(s)
+report = run / "report.xml"
+cases = ET.parse(report).findall(".//testcase") if report.exists() else []
+if result.returncode or issues or len(cases) != 1 or any(cases[0].find(k) is not None
+        for k in ("failure", "error", "skipped")):
+    raise SystemExit("\n".join(issues[:5] + lines[-30:]))

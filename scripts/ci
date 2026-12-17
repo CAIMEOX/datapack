@@ -9,7 +9,7 @@ cd "$project"
 
 archives=(".lake/build/datapack-zips/$project/$project.game.zip")
 case "$project" in
-  Chip8)
+  Chip8|Nca)
     scripts/gametest
     ;;
   LinkTiles)

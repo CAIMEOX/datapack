@@ -9,6 +9,7 @@ For Typesetting, also enable `Typesetting.spaces.zip` in the client's resource p
 | [RsaLab](RsaLab/README.md) | `rsa-lab.zip` | `/function rsa_lab:keygen` |
 | [LinkTiles](LinkTiles/README.md) | `LinkTiles.game.zip` | `/trigger link.action set 1` |
 | [Chip8](Chip8/README.md) | `Chip8.game.zip` | `/function chip8:place` |
+| [Nca](Nca/README.md) | `Nca.game.zip` | `/function nca:help` |
 | [Spider](Spider/README.md) | `Spider.game.zip` | `/function spider:spawn` |
 | [Spider neural locomotion](Spider/NEURAL.md) | `Spider.game.zip` | `/function spider:neural/help` |
 | [Typesetting](Typesetting/README.md) | `Typesetting.game.zip` | `/trigger type.action set 1` |
@@ -50,7 +51,7 @@ to test procedural walking, neural locomotion, training and terrain, and stage t
 To publish, open **Actions → Release datapacks → Run workflow**, select the branch,
 enter a new tag such as `v1.0.0` and optionally select **Mark as a pre-release**.
 The [release workflow](.github/workflows/release.yml) runs the same checks at the selected
-commit. Once all five jobs pass, it tags that commit and publishes the six tested ZIPs
+commit. Once all projects pass, it tags that commit and publishes the tested ZIPs
 as individual assets. Only the publishing job has write access.
 
 ## Native backend comparison

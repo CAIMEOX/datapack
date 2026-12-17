@@ -56,5 +56,5 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "$TAG" --prerelease="$PRERELEASE" --generate-notes \
             --notes "Minecraft Java 26.3. Install datapack ZIPs in the world's datapacks folder. For Typesetting, also enable Typesetting.spaces.zip as a client resource pack." \
-            dist/Chip8.game.zip dist/LinkTiles.game.zip dist/rsa-lab.zip \
+            dist/Chip8.game.zip dist/LinkTiles.game.zip dist/Nca.game.zip dist/rsa-lab.zip \
             dist/Spider.game.zip dist/Typesetting.game.zip dist/Typesetting.spaces.zip

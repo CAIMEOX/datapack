@@ -21,6 +21,7 @@ PROJECTS = {
     "rsalab": ("RsaLab", "RsaLab.pack", "/function rsa_lab:keygen"),
     "linktiles": ("LinkTiles", "LinkTiles.game", "/trigger link.action set 1"),
     "chip8": ("Chip8", "Chip8.game", "/function chip8:place"),
+    "nca": ("Nca", "Nca.game", "/function nca:help"),
     "spider": ("Spider", "Spider.game", "/function spider:spawn"),
     "typesetting": ("Typesetting", "Typesetting.game", "/trigger type.action set 1"),
 }

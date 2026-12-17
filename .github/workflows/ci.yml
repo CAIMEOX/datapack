@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [Chip8, LinkTiles, RsaLab, Spider, Typesetting]
+        project: [Chip8, LinkTiles, Nca, RsaLab, Spider, Typesetting]
 
     steps:
       # Keep the sibling layout required by the projects' Lake manifests.
