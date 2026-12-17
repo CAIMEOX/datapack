@@ -223,117 +223,20 @@ This checks the locked Java 26.3 server, builds the shipping pack and solver fix
 
 Run `scripts/gametest --benchmark` to measure the current pack. Set `TYPESETTING_PACK` to an earlier built ZIP to repeat the same workload against that pack. The driver records submission-to-wall ticks with normal scheduling, then repeats the sequence with one metered resume per tick. It counts executed command lines with `TraceCallbacks.onCommand` and reads the server's `ExecutionContext.commandQuota` before and after each resume. The two counts cover the worker callbacks. The surrounding submission, tick hook and delivery are included in the elapsed ticks. Each case checks the same published NBT in both runs, excluding the new revision number. The script prints the directory containing the SNBT snapshots.
 
-### Candidate scanning and storage reads
-
-Compared with P1 (`91d4ac4`), the solver keeps the same scoring, break order and tie rules. The following measurements use the 69-word Latin sample on Java 26.3 with 128 registers and the same 12,000-unit budget. Cold runs follow a different manuscript. Reflows reuse measured fragments. The reads column counts traced commands containing `data get storage typesetting:`, including Oria task state. It excludes copies and writes.
-
-| Layout | Worker commands P1 → current | Change | Storage reads | Quota units | Ticks to delivery |
-|---|---:|---:|---:|---:|---:|
-| Shared, cold 75 px | 620,240 → 521,594 | −15.9% | 38,300 → 27,662 | 727,037 → 604,412 | 73 → 63 |
-| Shared, cold 114 px | 483,250 → 412,558 | −14.6% | 34,875 → 25,622 | 577,862 → 485,673 | 59 → 51 |
-| Shared, reflow 75 px | 419,586 → 317,068 | −24.4% | 20,461 → 9,869 | 483,208 → 356,521 | 49 → 38 |
-| Shared, reflow 114 px | 282,561 → 207,893 | −26.4% | 17,035 → 7,761 | 333,987 → 237,499 | 34 → 26 |
-| Shared, 114 px with three 32 px insets | 307,518 → 232,483 | −24.4% | 20,299 → 9,790 | 366,198 → 266,054 | 38 → 28 |
-| Normal, cold 75 px | 562,373 → 480,174 | −14.6% | 36,413 → 25,848 | 662,149 → 558,619 | 68 → 60 |
-| Normal, cold 114 px | 437,303 → 370,810 | −15.2% | 32,588 → 23,356 | 525,313 → 436,913 | 55 → 47 |
-| Normal, 114 → 75 px | 361,640 → 275,684 | −23.8% | 18,536 → 8,074 | 418,167 → 310,797 | 44 → 35 |
-| Normal, 75 → 114 px | 236,757 → 166,234 | −29.8% | 14,804 → 5,537 | 281,698 → 188,928 | 31 → 22 |
-| Uniform, reflow 75 px | 272,724 → 194,350 | −28.7% | 15,934 → 5,605 | 317,780 → 218,332 | 34 → 25 |
-| Uniform, reflow 114 px | 364,393 → 236,452 | −35.1% | 19,254 → 5,729 | 421,397 → 264,084 | 44 → 30 |
-| Shared, repeat either width | 412 → 412 | 0% | 35 → 35 | 538 → 538 | 3 → 3 |
-
-The minimum callback budget fell from 506 to 501 units. All 20 benchmark publications matched at the 501-unit worker limit. The generated pack grew from 1,473 to 1,504 functions and from 12,873 to 13,383 static command lines.
-
 The scan stops once it passes the last reachable group. For a strict plain-text line, a contiguous prefix of too-short endpoints stays too short after dropping the first fragment and its successor's leading glue, provided the measure stays the same or grows. The window resets on a narrower measure or a jump over multiple starts. In the ragged pass, when the wider face exhausts its stretch and has over one half pixel left, both faces have fitness 3. The wider face's charge bounds their weighted cost from below. If that bound already loses or ties, the solver can skip the second face. [Scan and pricing](Typesetting/Solver.lean) · [Arithmetic lemmas](TypesettingTests/Fitness.lean)
 
-For a differential run, save a P1 data pack ZIP and run both commands from this directory. Pass the artifact directory printed by the first run to the second. The sweep includes the 20 benchmark jobs and every integer width from 60 through 192 px in all three profiles. All 419 published documents matched byte for byte after removing the request revision. The comparison covers boxes, line ranges, adjustments and native styled components.
+For a differential run, save a reference data pack ZIP and run both commands from this directory. Pass the artifact directory printed by the first run to the second. The sweep includes the 20 benchmark jobs and every integer width from 60 through 192 px in all three profiles. The check compares all 419 published documents byte for byte after removing the request revision. The comparison covers boxes, line ranges, adjustments and native styled components.
 
 ~~~sh
-TYPESETTING_PACK=/path/to/P1.zip scripts/gametest --sweep
+TYPESETTING_PACK=/path/to/reference.zip scripts/gametest --sweep
 scripts/gametest --sweep /path/to/first/artifact/directory
 ~~~
-
-### P1 layout and cost
-
-The comparison uses the data pack and matching resource pack from `1d98187` (P0) and the new P1 pair. Both runs use the same 69-word Latin sample, 141 fragments, Java 26.3, 128 registers and a 12,000-unit callback budget. The client measured both font settings. Full rows and right gaps exclude the final row and the invisible line-end frame. A hyphen here means a printed discretionary suffix.
-
-| Column and client | Full rows P0 → P1 | Total gap in px | Largest gap in px | Hyphens | Longest run |
-|---|---:|---:|---:|---:|---:|
-| 75 px, pinned normal | 23/31 → 26/30 | 44 → 15 | 13 → 9.5 | 13 → 10 | 3 → 2 |
-| 114 px, pinned normal | 20/20 → 19/19 | 0 → 0 | 0 → 0 | 12 → 7 | 4 → 2 |
-| 75 px, shared, normal | 23/31 → 27/29 | 44 → 12 | 13 → 9.5 | 13 → 9 | 3 → 2 |
-| 75 px, shared, forced | 1/31 → 4/29 | 476 → 251 | 33 → 29.5 | 13 → 9 | 3 → 2 |
-| 114 px, shared, normal | 20/20 → 18/18 | 0 → 0 | 0 → 0 | 12 → 5 | 4 → 2 |
-| 114 px, shared, forced | 0/20 → 4/18 | 339 → 102.5 | 25 → 13.5 | 12 → 5 | 4 → 2 |
-
-Shared lines retain identical words in both settings. Unifont can still leave substantial gaps on these breaks. Pinning Unifont gives it a separate plan that fills all 21 nonfinal rows at 75 px and all 14 at 114 px in both builds.
-
-Each entry below gives **worker commands / quota units / ticks to wall delivery**. Cold cases tokenize and measure the source. Reflow cases use the measured boxes. Changing the width or font profile still runs the search. The additional feasible breaks and the second face's score make some reflows substantially more expensive.
-
-| Case | P0 | P1 | Commands | Ticks |
-|---|---:|---:|---:|---:|
-| Normal, cold 75 px | 478,829 / 570,282 / 61 | 562,373 / 662,149 / 68 | +17.4% | +7 |
-| Normal, cold 114 px | 328,908 / 395,761 / 45 | 437,303 / 525,313 / 55 | +33.0% | +10 |
-| Normal, 114 → 75 px | 284,032 / 333,709 / 37 | 361,640 / 418,167 / 44 | +27.3% | +7 |
-| Normal, 75 → 114 px | 134,144 / 159,229 / 22 | 236,757 / 281,698 / 31 | +76.5% | +9 |
-| Uniform, reflow 75 px | 184,537 / 217,396 / 29 | 272,724 / 317,780 / 34 | +47.8% | +5 |
-| Uniform, reflow 114 px | 290,321 / 338,293 / 44 | 364,393 / 421,397 / 44 | +25.5% | 0 |
-| Shared, reflow 75 px | 286,461 / 334,370 / 36 | 419,586 / 483,208 / 49 | +46.5% | +13 |
-| Shared, reflow 114 px | 136,169 / 161,011 / 21 | 282,561 / 333,987 / 34 | +107.5% | +13 |
-| Normal, repeat 114 px | 407 / 529 / 3 | 412 / 538 / 3 | +1.2% | 0 |
-
-The generated pack contains 1,473 functions and 12,873 command lines. The minimum callback budget rose from 399 to 506 units. All 14 benchmark jobs reproduced their normal publications with the metered worker capped at 506. The P1 scan rejects infeasible candidates before entering the scoring region and reuses the plain tokenizer's measured hyphen. Comparing the first and final P1 builds over all widths from 60 through 192 px in the three profiles gave 399 identical normalized publications.
-
-### Earlier fitness and cache measurements
-
-The following measurements used Minecraft Java 26.3, 128 registers, 12,000 units per callback and the 69-word Latin manuscript. Each cell lists **executed commands / quota units / ticks**. The baseline is the Typesetting code in `bce3d6f` with Oria `f934eca`. The middle build changes only the fitness solver. Cold cases require fresh measurements. In the edited case, changing the first letter of `Lorem` preserves the source length.
-
-| Case in submission order | Baseline | Grouped fitness | Grouped fitness and cache |
-|---|---:|---:|---:|
-| 114 px, cold | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 328,908 / 395,761 / 45 |
-| 114 → 75 px | 642,934 / 764,611 / 86 | 480,602 / 572,183 / 61 | 284,032 / 333,709 / 37 |
-| 75 → 114 px | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 134,144 / 159,229 / 22 |
-| Repeat 114 px | 345,283 / 416,736 / 49 | 330,646 / 397,594 / 45 | 407 / 529 / 3 |
-| Disable hyphenation | 248,777 / 294,400 / 35 | 203,728 / 239,952 / 27 | 179,496 / 215,907 / 24 |
-| Edited, 75 px, Latin | 645,231 / 767,273 / 86 | 481,802 / 573,496 / 61 | 480,072 / 571,681 / 61 |
-| Original 75 px, cold | 642,934 / 764,611 / 86 | 480,602 / 572,183 / 61 | 478,829 / 570,282 / 61 |
-| 75 → 192 px | 733,951 / 863,638 / 108 | 545,169 / 643,024 / 76 | 348,713 / 404,773 / 53 |
-| 114 px, uniform font | 658,667 / 777,963 / 97 | 486,815 / 576,597 / 68 | 290,321 / 338,293 / 44 |
-| 114 px, shared profile, three inset rows | 1,049,971 / 1,240,998 / 138 | 644,703 / 762,633 / 79 | 448,286 / 524,448 / 56 |
-| Cold short text, 114 px | 9,482 / 11,604 / 4 | 9,340 / 11,406 / 4 | 9,847 / 12,062 / 4 |
-
-All 11 snapshots matched across the three builds. A separate native sweep compared the baseline and final pack for every integer width from 60 through 192 px in all three profiles. All 399 normalized publications were byte-identical. The P0 pack emitted 1,373 functions with 11,388 command lines. The minimum callback budget fell from 442 to 399 units. All 11 layouts also completed with the server quota set to 399 for the worker callbacks.
-
-### Earlier backend measurements
-
-The native comparison used the same 69-word Latin sample, 128 registers and 12,000 command-cost units per slice on Java 26.3. Each row includes the preceding optimizations. Wall ticks run from submission through delivery in the press GameTest. Quota counts the server's command units for task resume callbacks only.
-
-| Backend | Functions | Command lines | 114 px quota | 114 px ticks | 75 px quota | 75 px ticks |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Baseline | 1,470 | 11,832 | 464,433 | 83 | 871,080 | 132 |
-| NBT address reuse | 1,470 | 11,511 | 445,461 | 79 | 835,833 | 126 |
-| Reachability pruning | 1,200 | 9,768 | 445,461 | 79 | 835,833 | 126 |
-| Branch fuel credits | 1,200 | 9,923 | 453,096 | 55 | 848,499 | 97 |
-
-The last step spends commands to return unused fuel on shorter paths. In the 114 px run, one loop in `Plain.tokenize` took the short exit 445 times in 446 admissions. Each short exit returned 154 of the 161 units charged on entry, including the cost of issuing the credit in the seven units retained. The total number of task callbacks fell from 81 to 53 at 114 px and from 130 to 95 at 75 px.
-
-The next comparison starts from the branch-credit build. Each middle row enables just one change. The last row combines all three. Arena counts are the maximum numbers of objects retained at a callback boundary.
-
-| Change | 114 px quota | 114 px ticks | 114 px arena | 75 px quota | 75 px ticks | 75 px arena |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Branch-credit baseline | 453,096 | 55 | 451 | 848,499 | 97 | 467 |
-| Inline small synchronous leaves | 439,322 | 53 | 451 | 796,317 | 91 | 467 |
-| Append DP cells in batches of 32 | 444,131 | 54 | 452 | 830,648 | 95 | 471 |
-| Consume short-lived snapshots directly | 439,695 | 52 | 6 | 835,150 | 94 | 22 |
-| Combined | 416,736 | 49 | 7 | 764,611 | 86 | 24 |
-
-The combined build emits 1,219 functions and 9,855 command lines. Inlining reduces the largest work region from 378 to 332 units, lowering the minimum callback budget from 488 to 442. The glyph matcher consumes its copied NBT filter directly from the draft. Snapshots that survive a suspension retain their original contents in the task arena.
-
-The complete published documents matched the baseline byte for byte at both widths, with hyphenation disabled at 114 px, and for the fixed template. Separate runs reproduced all four results at the minimum callback budget of 442 and with six registers. A quota trace checked all 42,568 admitted regions across 167 callbacks in the four standard runs. Disabling the tracer reproduced the same command totals.
 
 ### Client measurements
 
 The client writes `lorem.json` for all three profiles at both widths under both client font settings. Each row reports its text, the exact content advance in logical pixels and the full frame width. The check strips the trailing frame for the content measurement and retains any internal tracking. It checks native wrapping, the sequence of letters and discretionary suffixes, and the frame width. In the pinned normal profile the final row measures 41 px at both widths. The 114 px book has two pages. [114 px wall](docs/lorem-114.png) · [75 px wall](docs/lorem-75.png) · [Final wall page](docs/lorem-last.png) · [Signed book](docs/lorem-book.png)
+
+In compatible mode both clients use the same line breaks. Unifont can leave larger right margins on Latin text. Choose **统一字体** to optimize the breaks for Unifont alone.
 
 Run the shared launcher once to populate its Loom cache. The client check then saves a receipt and screenshots in a new directory.
 

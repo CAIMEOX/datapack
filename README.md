@@ -53,23 +53,3 @@ enter a new tag such as `v1.0.0` and optionally select **Mark as a pre-release**
 The [release workflow](.github/workflows/release.yml) runs the same checks at the selected
 commit. Once all projects pass, it tags that commit and publishes the tested ZIPs
 as individual assets. Only the publishing job has write access.
-
-## Native backend comparison
-
-The baseline uses Oria `acf2525` with address reuse, reachability pruning and branch fuel credits. The second build adds synchronous leaf inlining and short-lived snapshot placement. Typesetting also batches table initialization, and RsaLab batches text padding. Both builds ran on Java 26.3 with 128 registers and the same per-pack slice budgets.
-
-| Shipping pack | Functions | Command lines | Native workload | Command quota consumed |
-| --- | ---: | ---: | --- | ---: |
-| Chip8 | 349 → 349 | 2,390 → 2,396 | 32 menu-action ticks in the cabinet test | 293,427 → 293,236 |
-| LinkTiles | 410 → 409 | 3,808 → 3,798 | 100 click ticks clearing the seed-42 board | 295,535 → 294,996 |
-| RsaLab | 1,550 → 1,542 | 19,020 → 18,903 | Ten jobs in `scripts/gametest --cost` | 23,725,111 → 23,723,387 |
-| Typesetting | 1,200 → 1,219 | 9,923 → 9,855 | Latin sample at 114 px, task callbacks | 453,096 → 416,736 |
-| Typesetting | 1,200 → 1,219 | 9,923 → 9,855 | Latin sample at 75 px, task callbacks | 848,499 → 764,611 |
-
-Quota measures the server's command budget. Each workload is comparable across its row. The CHIP-8 framebuffer redraw stayed at 3,961 units. LinkTiles built the board in 75 ticks in both builds. RsaLab spent 684 fewer units encrypting and 1,014 fewer decrypting the 31-byte text sample, with the same slice counts. [Typesetting](Typesetting/README.md#verification) delivered the 114 px and 75 px layouts in 49 and 86 ticks, down from 55 and 97. Its uncompressed content shrank by 4,335 bytes while the ZIP grew by 6,989 bytes.
-
-| Test pack | Functions | Command lines | Native result |
-| --- | ---: | ---: | --- |
-| `Chip8Tests.pack` | 355 → 355 | 2,437 → 2,443 | Six VM traces consumed 2,889,731 units in both builds and produced identical frame hashes. |
-| `LinkTilesTests.specimen` | 418 → 417 | 3,892 → 3,882 | Peak click quota fell from 7,370 to 7,359. All 401 routing checks passed. |
-| `TypesettingTests.Solver.regressionPack` | 330 → 354 | 2,943 → 3,075 | Six solver checks passed in 16 ticks, down from 17. |

@@ -67,12 +67,10 @@ One active Minecraft tick samples the two seats and advances three virtual timer
 
 The framebuffer uses 256 bytes. A sprite row touches at most two bytes. Drawing marks rows for the renderer, which compares them with the last displayed bytes and publishes changed rows to fixed text displays. A byte selects an eight-pixel span from the active display palette. A palette change redraws the entire screen. The rendered screen, seats, controls and case use vanilla entities. [Renderer](Chip8/View.lean) · [Input and menus](Chip8/Input.lean)
 
-## Reproduce the compiler measurements
+## Verification
 
 ```sh
 ./scripts/gametest
-./scripts/gametest --stack
-lake build +Chip8:datapackReport
 ./scripts/play --smoke --offline
 ```
 
@@ -80,14 +78,4 @@ The native suites require JDK 25, jq, ripgrep and the server JAR in `minecraft-2
 
 The cabinet suite installs the playable ZIP. It checks actual menu packets, player input, independent seat ownership, disconnect and rejoin, reload and scene repair. It reads all 2,048 pixels from the world entities and checks that palette changes redraw even a blank frame. It exercises a walk in Cave Explorer, a legal move in Mini Lights Out, and a jump in Dino Run. Corax+ and Flags must match their upstream final screens, and Keypad must pass its down, up and wait-for-release paths. A separate test pack exposes single-step entries for comparison with 67 independent Octo checkpoints over 27,887 guest instructions. The GUI smoke captures the menu, Space Invaders and both Pong seats in the real client, and measures the rendered aspect ratio from its screenshots.
 
-| Measured quantity | 128 registers | 6 registers, ordinary values spilled |
-|---|---:|---:|
-| Command lines in the generated pack | 2,390 | 3,696 |
-| Highest tick quota in the measured replay | 19,405 | 42,020 |
-| Active tick with one changed row | 4,134 | 9,018 |
-| Active tick with unchanged pixels | 3,201 | 7,093 |
-| Paused tick with players present | 313 | 643 |
-
-The native server limit in these runs was 65,536 quota units. These peaks describe the exercised traces. Each run retains its packs, server logs and XML reports under `.lake/gametest.*/`. The VM suite also writes `vm/opcode-costs.json` with execution counts, total quota and maximum step quota for each ROM and opcode family. Those measurements include the single-step entry wrapper. The cabinet measurements include input, scheduling and rendering.
-
-In the 128-register Space Invaders replay, 873 of 12,288 instructions were sprite draws. They used 370,872 of 1,266,476 single-step quota units. That gives changes to `VM.draw` and dynamically indexed NBT access a repeatable workload independent of the display entities.
+Each run retains its packs, server logs and XML reports under `.lake/gametest.*/`.

@@ -196,29 +196,5 @@ transforms are checked against the saved tiles and routes.
 Ownership checks also cover distant actions, paused construction, and preserving the
 complete game document across matching-schema load initialization.
 
-The same suite runs with the default register budget and with six registers, exercising
-stack spills. It reports native command quota for incremental deletion, rebuilding on
-the same resulting board, the most expensive observed construction/click tick, and an
-idle tick. Rebuilding is split across 24 slices; its reported total spans those slices.
-Quota consumption is not elapsed time.
-
-With the same game source and the same board, DP121's constant-score pool and
-callback-aware command capture produced these measurements on Minecraft 26.3:
-
-| Measurement | Previous 128 | Current 128 | Previous 6 | Current 6 |
-| --- | ---: | ---: | ---: | ---: |
-| Installed commands | 4,483 | 3,786 | 6,881 | 6,169 |
-| Function files | 409 | 409 | 433 | 433 |
-| Delete one pair | 2,172 | 1,909 | 3,527 | 3,264 |
-| Rebuild same board | 34,114 | 29,797 | 71,114 | 65,895 |
-| Most expensive construction tick | 5,739 | 5,058 | 11,141 | 10,370 |
-| Most expensive click tick | 8,907 | 7,873 | 14,786 | 13,741 |
-| Idle tick | 43 | 39 | 64 | 60 |
-| Replay, 75 ticks | 87,153 | 76,056 | 187,028 | 174,951 |
-
-The last six rows are native quota. Run `lake build :datapackReport` for the
-installed inventory; `./scripts/gametest` and `./scripts/gametest --stack`
-print the native counters after checking the same 401 routing queries and 50 deletions.
-
 Real-client font alignment, readability, and aiming comfort still require visual QA
 with the player's resource packs, screen resolution, and field of view.
