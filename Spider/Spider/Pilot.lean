@@ -109,6 +109,18 @@ private def relativePosition (x y z : Val Int32) := show Prog _ Unit from do
   relativeTo 1 "targety" y
   relativeTo 2 "targetz" z
 
+/-- Horizontal pursuit input for the neural gait. A missing player clears
+the target immediately, including when a different walker previously ran. -/
+@[mcfunction] public def neuralTarget := show Prog _ Unit from do
+  (Data.modify state (.key "pilot") .set
+    (.ofNbt (nbt% {found:0f,targetx:0f,targetz:0f}))).ignore
+  let x ← Data.get (.entity .self) (some (coordinate 0))
+  let z ← Data.get (.entity .self) (some (coordinate 2))
+  Execute.forEach [.as nearest] do
+    relativeTo 0 "targetx" x
+    relativeTo 2 "targetz" z
+    (Data.modify state (scratch "found") .set (.ofNbt (nbt% 1f))).ignore
+
 @[mcfunction] private def track (x y z : Val Int32) := show Prog _ Unit from do
   relativePosition x y z
   pursuit.emit

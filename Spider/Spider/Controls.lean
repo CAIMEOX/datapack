@@ -1,7 +1,7 @@
 module
 
-public import Spider.Scene
-meta import Spider.Scene
+public import Spider.Learning
+meta import Spider.Learning
 
 namespace Spider.Controls
 
@@ -17,10 +17,12 @@ private def drive (mode : Float32) := show Prog _ Unit from do
   Execute.forEach [.as Scene.nearest] do
     Scene.activate
     Scene.clearGoal
+    if Oria.Bool.lit (mode == 4) then Learning.procedural.call
     control mode
 
 private def configure (settings : Nbt.Value .compound) := show Prog _ Unit from do
   Execute.forEach [.as Scene.nearest] do
+    Learning.procedural.call
     (Data.modify (.entity .self) body .merge (.ofNbt settings)).ignore
 
 @[mcfunction] private def stop := drive 0
@@ -58,7 +60,9 @@ private def seats : Oria.Command.Selector.Filters := {
   let chosen := Oria.Command.Selector.allEntities {
     seats with tags := .include "spider.board" :: seats.tags, limit := some 1 }
   Execute.forEach [.when (.entity Scene.nearest)] do
-    Execute.forEach [.as Scene.nearest] do Scene.activate
+    Execute.forEach [.as Scene.nearest] do
+      Learning.procedural.call
+      Scene.activate
     Execute.forEach [.as (.allEntities seats), .when Scene.owned] do
       (Tag.add .self "spider.board").ignore
     (Ride.mount .self (.selector chosen)).ignore
@@ -66,6 +70,7 @@ private def seats : Oria.Command.Selector.Filters := {
 
 private def selectGoal := show Prog _ Unit from do
   Execute.forEach [.as Scene.nearest] do
+    Learning.procedural.call
     Scene.activate
     Scene.clearGoal
     control 3

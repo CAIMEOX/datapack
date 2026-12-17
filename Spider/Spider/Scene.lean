@@ -4,10 +4,12 @@ public import Spider.Gait
 public import Spider.Body
 public import Spider.Render
 public import Spider.Pilot
+public import Spider.Evolution
 meta import Spider.Gait
 meta import Spider.Body
 meta import Spider.Render
 meta import Spider.Pilot
+meta import Spider.Evolution
 
 /-!
 Each root is an integer anchor. Only its persistent state travels with it. Solver,
@@ -98,13 +100,23 @@ private def effects := show Prog _ Unit from do
     (Sound.play .all "minecraft:block.netherite_block.fall" .neutral {volume := 0.6}).ignore
 
 @[mcfunction] private def simulate (budget : Val Int32) := show Prog _ Unit from do
+  if (← (Data.get (.entity .self) (some Evolution.study)).getD (I32.lit 0)) > 0 then
+    activate
+    Evolution.tick.call
+    return Val.unit
   restore
   Terrain.cost.write 0 (I32.lit 0)
-  Body.step.call
-  Gait.step.call 0 budget
-  Pilot.sample.call
-  Body.steer.call
-  effects
+  if (← (Data.get state (some ((Nbt.Path.key "body").field "neural"))).getD (I32.lit 0)) == 1 then
+    copy state (.key "weights") state (((Nbt.Path.key "saved").field "brain").field "w")
+    Locomotion.walk.call budget
+    -- The learned controller spends its remaining frame on IK and drawing.
+    IK.beginFrame 0
+  else
+    Body.step.call
+    Gait.step.call 0 budget
+    Pilot.sample.call
+    Body.steer.call
+    effects
   rebase.call
   let bodyMoved ← changed "body"
   let jointsMoved ← changed "poses"
@@ -138,12 +150,21 @@ private def prepare (plan : Rig.Plan) (scale : Float) (style : Rig.Style) := sho
   Render.draw.call
   (Tag.add .self "spider.root").ignore
 
-private def spawn (plan : Rig.Plan) (scale : Float) (style : Rig.Style := .robot) :=
+public def neuralStart := nbt% {neural:1f, control:2f, friction:0.95f, primed:0f, seeking:0f,
+  pitch:0f, roll:0f, ay:0f, yaw:0f, cost:0f, grip:0f, mode:0f}
+
+private def spawn (plan : Rig.Plan) (scale : Float) (style : Rig.Style := .robot)
+    (learned : Bool := false) :=
     show Prog _ Unit from do
   Execute.forEach [.rotated (.relative 0) (.absolute 0), .positioned (.local 0 0 4), .align .xyz] do
     Execute.forEach ready do
       prepare plan scale style
-      (Data.modify state ((Nbt.Path.key "body").field "control") .set (.ofNbt (nbt% 1f))).ignore
+      if Oria.Bool.lit learned then
+        (Data.modify state (.key "body") .merge (.ofNbt neuralStart)).ignore
+        (Data.modify state ((Nbt.Path.key "saved").field "brain") .set
+          (.ofNbt (Evolution.preset true))).ignore
+      else
+        (Data.modify state ((Nbt.Path.key "body").field "control") .set (.ofNbt (nbt% 1f))).ignore
       Execute.forEach [.summon "minecraft:marker"] do assemble.call
 
 -- Wall frames map local +Z to world +Y. The underside keeps +Z forward.
@@ -191,6 +212,9 @@ where
 @[mcfunction] private def bigHex := spawn .hex 1.5
 @[mcfunction] private def octopod := spawn .oct 1 .bare
 @[mcfunction] private def hexapod := spawn .hex 1 .bare
+@[mcfunction] private def neuralHex := spawn .hex 1 .bare true
+@[mcfunction] private def neuralOct := spawn .oct 1 .bare true
+@[mcfunction] private def neuralRobot := spawn .hex 1 .robot true
 
 @[expose] public def goals : Oria.Command.Selector := .allEntities {
   entityType := some (.include (.id "minecraft:marker")), tags := [.include "spider.goal"] }
@@ -203,6 +227,7 @@ public def clearGoal := show Prog _ Unit from do
   Execute.forEach [.as nearest, .at .self] do
     activate
     clearGoal
+    TrainingView.clear.call
     Pilot.clear.call
     Render.clear.call
     (Kill.run .self).ignore
@@ -229,6 +254,7 @@ private def serve (budget : Int32) := show Prog _ Unit from do
       (← Contact.extraRays.read 0) <= 8 then serve 11500
 
 public def register : Builder Unit := do
+  Evolution.register
   Math.register "shift" anchor
   Math.register "leg" shiftLeg "shift"
   Math.register "body" shiftBody "shift"
@@ -240,6 +266,9 @@ public def register : Builder Unit := do
   entry "spawn_large_hex" bigHex.ref
   entry "spawn_octopod" octopod.ref
   entry "spawn_hexapod" hexapod.ref
+  entry "neural/spawn" neuralHex.ref
+  entry "neural/octopod" neuralOct.ref
+  entry "neural/robot" neuralRobot.ref
   entry "remove" remove.ref
 
 end Spider.Scene

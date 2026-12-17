@@ -136,13 +136,14 @@ private def constant (x : Float) : F := Number.floatConstant x.toFloat32
 
 -- The same ordered component list defines the registered providers and their
 -- destinations in the display transformation compound.
-private def updates (name : String) (pieces : List Piece) : List (Nbt.Query × String × F) :=
+private def updates (name : String) (pieces : List Piece)
+    (size : F := field "body" "scale") : List (Nbt.Query × String × F) :=
   pieces.zipIdx.flatMap fun (piece, i) =>
     let t := piece.translation.map constant
     let l := piece.left.map constant
     let parent := Bone.read piece.bone
     let p := parent.origin +
-      (parent.rotate ⟨t[0], t[1], t[2]⟩).scale (field "body" "scale")
+      (parent.rotate ⟨t[0], t[1], t[2]⟩).scale size
     let q := parent.rotation.mul ⟨l[0], l[1], l[2], l[3]⟩
     let target : Nbt.Query := ((Nbt.Path.key "batch").field name).at (Int32.ofNat i)
     let components (key : String) (values : List F) : List (Nbt.Query × String × F) :=
@@ -210,6 +211,64 @@ private def drawLeg (i : Int32) (paint : Prog computeGrade Unit) : Prog computeG
     drawLeg 4 longLeg.call
     drawLeg 5 longLeg.call
 
+/- Keep the miniature's legs exposed. The two rear plates, sensor and hood
+   use the same geometry and materials as the full robot. The middle block
+   carries the lane color. Resize only the renderer's scratch copies. -/
+private def shell := [robot.torso[23], robot.torso[32], robot.torso[25], robot.torso[15]]
+public def shellBlocks : List String := shell.map (·.block)
+private def chest := {link "torso" 0.78 with
+  translation := #v[-0.39,-0.25,-0.66], scale := #v[0.78,0.50,1.32]} :: shell
+private def simple := [link "base" 0.25, link "femur" 0.19, link "tip" 0.17]
+private def jointed := [link "base" 0.25, link "femur" 0.21, link "tibia" 0.19, link "tip" 0.17]
+private def skeletonPieces := [("chest",chest), ("simple",simple), ("jointed",jointed)]
+private def miniTorso := batch "bone" (bone "torso" (V3.read "stage") (Quat.read "body" "q"))
+private def resize : Formulas :=
+  let factor := field "stage" "zoom"
+  let length := field "modelleg" "s" * factor
+  (V3.read "modelleg" "a" |>.scale factor).formulas "a" ++
+    [("base", 0.5*length), ("inner", 0.8*length), ("s", length)]
+
+@[mcfunction] private def skeletonLeg := show Prog _ Unit from do
+  emit "modelleg" resize
+  hip.emit
+  let resized (name : String) (i : Int32) (key : String) :=
+    copy model (((((Nbt.Path.key "batch").field name).at (.static i)).field "scale").at 2)
+      state ((Nbt.Path.key "modelleg").field key)
+  if (← bare) == 1 then
+    equalHinges.emit "bare"
+    for i in List.range 3 do resized "simple" (Int32.ofNat i) "s"
+    project "simple" simple
+  else
+    robotHinges.emit
+    resized "jointed" 0 "base"
+    resized "jointed" 1 "inner"
+    resized "jointed" 2 "s"
+    resized "jointed" 3 "s"
+    project "jointed" jointed
+
+@[expose] public def miniatureScale : Float32 := 0.32
+
+/-- Fill spider:model view with the colored core, shell, then each leg's links.
+    The caller supplies the lane origin and zoom in spider:state stage. -/
+@[mcfunction] public def skeleton := show Prog _ Unit from do
+  let batches := Nbt.Encode.record (skeletonPieces.map fun (name,pieces) =>
+    (name,Nbt.ToNbt.toNbt (pieces.map (initial miniatureScale))))
+  (Data.modify model (.key "batch") .set (.ofNbt batches)).ignore
+  (Data.modify model (.key "view") .set (.ofNbt (nbt% []))).ignore
+  miniTorso.emit "mini"
+  project "chest" chest
+  let count ← Data.get state (some (.key "count"))
+  let rec paint (i : Val Int32) : Prog simGrade Unit := do
+    if i < count then
+      copy state (.key "modelleg") state ((Nbt.Path.key "legs").at i)
+      copy state (.key "modelpose") state ((Nbt.Path.key "poses").at i)
+      skeletonLeg.call
+      paint (i+1)
+  paint 0
+
+public def copyPiece (index : Val Int32) := show Prog _ Unit from do
+  copy (.entity .self) (.key "transformation") model ((Nbt.Path.key "view").at index)
+
 private def parts : Oria.Command.Selector.Filters := {
   entityType := some (.include (.id "minecraft:block_display"))
   tags := [.include "spider.part"]
@@ -218,12 +277,25 @@ private def parts : Oria.Command.Selector.Filters := {
 private def owner : Execute.Condition :=
   .compare ⟨.self, "spider.id"⟩ .eq ⟨.named "#active", "spider.id"⟩
 
+-- A live course occupies the same floor as its walker. Keep all full-size
+-- display transforms and materials intact until the preview is removed.
+@[mcfunction] public def park := show Prog _ Unit from do
+  Execute.forEach [.as (.allEntities parts), .when owner] do
+    (Data.merge (.entity .self) (nbt% {view_range:0f})).ignore
+    (Tag.add .self "spider.parked").ignore
+
+@[mcfunction] public def unpark := show Prog _ Unit from do
+  Execute.forEach [.at .self, .as (.allEntities {parts with
+      tags := .include "spider.parked" :: parts.tags}), .when owner] do
+    (Data.merge (.entity .self) (nbt% {view_range:1f})).ignore
+    (Tag.remove .self "spider.parked").ignore
+
 private def publish := show Prog _ Unit from do
   Execute.forEach [.as (.allEntities {parts with distance := some (.between 0.01 16)}), .when owner] do
     (Teleport.to .self (.relative 0 0 0)).ignore
   Execute.forEach [.as (.allEntities parts), .when owner] do
     let index ← Scoreboard.get .self "spider.part"
-    copy (.entity .self) (.key "transformation") model ((Nbt.Path.key "view").at index)
+    copyPiece index
     (Data.merge (.entity .self) (nbt% {start_interpolation: 0})).ignore
 
 private def eyePalette := ["cyan_shulker_box", "cyan_shulker_box", "cyan_shulker_box",
@@ -321,6 +393,10 @@ private def spawnPieces (start : Val Int32) (pieces : List Piece) (skyLight := f
     (Kill.run .self).ignore
 
 public def register : Builder Unit := do
+  miniTorso.register "mini"
+  Math.register "modelleg" resize
+  for (name,pieces) in skeletonPieces do
+    Math.register "project" ((updates name pieces (Number.floatConstant miniatureScale)).map Prod.snd)
   torso.register
   hip.register
   robotHinges.register

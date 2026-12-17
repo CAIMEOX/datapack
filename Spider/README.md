@@ -1,5 +1,12 @@
 # Spider
 
+[Neural locomotion](NEURAL.md) adds a learned gait and on-server evolution to
+the same pack. On open, level ground, face south and run
+`/function spider:neural/help` for the training and walking controls. Try
+`/function spider:neural/spawn`, `/function spider:follow` and
+`/function spider:neural/train_live` to watch two miniature walkers on a
+horizontal deepslate track. Stand north of the start line and look down.
+
 Procedural walkers for Minecraft Java 26.3, built with Oria. The datapack includes its collision geometry, inverse kinematics, gait controller, rider controls and block-display models. Install [Spider.game.zip](https://github.com/CAIMEOX/datapack/releases) in a world's `datapacks` directory and run `/reload`. All commands below use vanilla functions.
 
 Stand on an open patch of level ground and run `/function spider:spawn_octopod` for the legs-only spider or `/function spider:spawn` for the robot. The walker appears four blocks ahead and follows the nearest player. Step to one side to watch it turn and replant its feet. Use `/function spider:ride` nearby, steer with the movement keys and look around to turn. Sneak to dismount.
@@ -24,7 +31,7 @@ Movement commands address the closest loaded walker within 96 blocks of the exec
 | `spider:forward` | Walk along the robot's heading. On a newly attached wall walker this is up the wall |
 | `spider:stop` | Brake and settle in place |
 | `spider:walk` / `spider:gallop` | Select the walking or galloping gait |
-| `spider:follow` / `spider:flee` | Approach or move away from the nearest player |
+| `spider:follow` / `spider:flee` | Follow the nearest player with the current controller, or switch to the procedural gait and flee |
 | `spider:point` | Give the robot a waypoint along the player's line of sight, up to 48 blocks |
 | `spider:goal` | Set a waypoint at the execution position, e.g. `/execute positioned ~8 ~ ~ run function spider:goal` |
 | `spider:ride` | Mount the robot's seat within 12 blocks |
@@ -38,7 +45,7 @@ For a wall trial, stand several blocks from a broad wall, aim at a spot with roo
 
 Spider specializes Oria's `NumberProvider.Calc` to [float expressions stored in named groups](Spider/Math.lean). With `open scoped Oria.NumberProvider.Calc`, a typed bind such as `let l10 : F ← a01 / a00` stores the result once. [The linear solve](Spider/IK.lean) uses that division in four places, each reading the same temporary. Vectors and quaternions store one float per component.
 
-Use `let x := e` to inline an expression at each use. A bind such as `let u ← linear jac` runs a subcalculation and reuses its returned references. Use `output` to write a named field and `publish` to read it back in later expressions.
+Use `let x := e` to inline an expression at each use. A bind such as `let u ← linear jac` runs a subcalculation and reuses its returned references. Use `output` to write a named field and `publish` to read it back in later expressions. `Number.storage` reads the walker's fields through typed NBT paths, including indices into the leg and pose lists.
 
 - [Scene](Spider/Scene.lean) keeps each body, leg and joint state on its own marker. It rebases all planted positions when the integer anchor moves. A round-robin queue shares the tick budget. One walker runs every tick, and a light frame can admit a second. More loaded walkers share the available updates. Movement pauses at the edge of ticking chunks.
 - [Terrain](Spider/Terrain.lean) uses block tags, a static number dispatcher and 336 distinct collision shapes derived from the pinned server. Descending rays take a column path. Oblique rays traverse voxels and clip against the individual boxes. Slabs and straight stairs have direct interval tests. [CollisionShapes.java](scripts/CollisionShapes.java) refreshes the bundled data during development.
@@ -59,6 +66,14 @@ python3 ../play.py ./ --offline
 scripts/gametest
 scripts/gametest --terrain
 ```
+
+Run `lake build +Spider:datapackReport` to inspect expanded formulas in
+`.lake/build/datapack-reports/Spider/Spider.game.report.txt`. The JSON report next
+to it lists every typed provider. For example, the projection in
+[`capsule`](Spider/Gait.lean) occurs six times in a squared vector distance.
+The report estimates how many reads and operations a temporary could save in
+one evaluation. Each temporary also costs a write. Check the solver's numerical
+behavior and measure the full tick before choosing a sharing boundary.
 
 The launcher uses the shared 26.3 client cache. Both test modes run in disposable worlds with the server pinned by Oria. Set `ORIA_SERVER_JAR` and `ORIA_JAVA` to override the local server and Java paths. The walking suite loads the shipping ZIP. The terrain suite uses a test-only entry to compare 2,333 casts against the server clipper and explicit contact-boundary cases.
 

@@ -24,6 +24,7 @@ case "$project" in
     ;;
   Spider)
     scripts/gametest
+    scripts/gametest --neural --no-build
     scripts/gametest --terrain
     ;;
   Typesetting)

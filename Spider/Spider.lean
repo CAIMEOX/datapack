@@ -17,5 +17,6 @@ public def game : Oria.Datapack.Spec := Oria.Datapack.build {
   Render.register
   Scene.register
   Controls.register
+  Learning.register
 
 end Spider

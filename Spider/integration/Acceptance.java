@@ -109,7 +109,8 @@ public final class Acceptance {
         var state = snapshot(root);
         t.assertTrue(state.getListOrEmpty("legs").size() == count, "leg count");
         t.assertTrue(state.getListOrEmpty("poses").size() == count, "pose count");
-        boolean bare = kind.equals("spawn_hexapod") || kind.equals("spawn_octopod");
+        boolean bare = kind.equals("spawn_hexapod") || kind.equals("spawn_octopod") ||
+            kind.equals("neural/spawn") || kind.equals("neural/octopod");
         t.assertTrue(value(state.getCompoundOrEmpty("body"),"bare") == (bare ? 1 : 0), "rig " + kind);
         t.assertTrue(tagged(t,"part").size() == (bare ? count * 3 : 34 + count * 16), "geometry " + kind);
         if (bare) checkBare(t,root,count);
@@ -276,7 +277,7 @@ public final class Acceptance {
 
     static void remove(GameTestHelper t) {
         command(t, "function spider:remove");
-        for (String tag : List.of("root","part","seat","goal"))
+        for (String tag : List.of("root","part","seat","goal","preview"))
             t.assertTrue(tagged(t,tag).isEmpty(),"clear " + tag);
     }
 
@@ -440,6 +441,8 @@ public final class Acceptance {
             return;
         }
         command(t,"forceload add ~-16 ~-16 ~24 ~72");
-        t.runAfterDelay(10, () -> exercise(t));
+        if (System.getProperty("spider.policy") != null)
+            t.runAfterDelay(10, () -> new NeuralCheck(t).exercise());
+        else t.runAfterDelay(10, () -> exercise(t));
     }
 }

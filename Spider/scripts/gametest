@@ -21,7 +21,9 @@ if hashlib.sha1(server.read_bytes()).hexdigest() != lock["server"]["sha1"]:
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--no-build", action="store_true", help="exercise the existing ZIP")
-parser.add_argument("--terrain", action="store_true", help="compare casts with the vanilla block clipper")
+suite = parser.add_mutually_exclusive_group()
+suite.add_argument("--terrain", action="store_true", help="compare casts with the vanilla block clipper")
+suite.add_argument("--neural", action="store_true", help="train and exercise the learned gait on the shipping ZIP")
 args = parser.parse_args()
 module, spec = ("SpiderTests", "terrain") if args.terrain else ("Spider", "game")
 if not args.no_build:
@@ -32,6 +34,8 @@ with zipfile.ZipFile(pack) as archive:
     if not args.terrain:
         entry = json.loads(archive.read("data/minecraft/tags/function/tick.json"))["values"][0]
         tick = [f"-Dspider.tick={entry}"]
+        if args.neural:
+            tick.append(f"-Dspider.policy={root / 'integration/policy.json'}")
     if any(b"bs." in archive.read(entry) for entry in archive.namelist()):
         raise SystemExit("Unexpected library reference in spider pack")
 

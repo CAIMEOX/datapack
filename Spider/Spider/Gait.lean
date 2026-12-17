@@ -226,6 +226,14 @@ public def landing := Score.table "foot/landing" #v[0,0,0,0]
 
 private def key (plan : Rig.Plan) (i : Nat) := s!"admit{plan.count}_{i}"
 
+-- Both gait controllers use the same joint constraints and pose warm start.
+public def fitPose (pose : Nbt.Query) : Prog simGrade Unit := do
+  toHip.emit
+  emit "goal" toHip.result
+  copy state (.key "best") state pose
+  IK.solve.call
+  copy state pose state (.key "best")
+
 private def updateLeg (plan : Rig.Plan) (i : Nat) (fresh : Val Int32) : Prog simGrade Unit := do
   let leg : Nbt.Query := (Nbt.Path.key "legs").at (Int32.ofNat i)
   let pose : Nbt.Query := (Nbt.Path.key "poses").at (Int32.ofNat i)
@@ -239,11 +247,7 @@ private def updateLeg (plan : Rig.Plan) (i : Nat) (fresh : Val Int32) : Prog sim
     emit "trace" (policy plan i) (key plan i)
     finish.call
   copy state leg state (.key "leg")
-  toHip.emit
-  emit "goal" toHip.result
-  copy state (.key "best") state pose
-  IK.solve.call
-  copy state pose state (.key "best")
+  fitPose pose
 
 private def update (plan : Rig.Plan) (fresh : Val Int32) : Prog simGrade Unit := do
   for i in plan.order do

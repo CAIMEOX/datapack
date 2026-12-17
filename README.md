@@ -10,6 +10,7 @@ For Typesetting, also enable `Typesetting.spaces.zip` in the client's resource p
 | [LinkTiles](LinkTiles/README.md) | `LinkTiles.game.zip` | `/trigger link.action set 1` |
 | [Chip8](Chip8/README.md) | `Chip8.game.zip` | `/function chip8:place` |
 | [Spider](Spider/README.md) | `Spider.game.zip` | `/function spider:spawn` |
+| [Spider neural locomotion](Spider/NEURAL.md) | `Spider.game.zip` | `/function spider:neural/help` |
 | [Typesetting](Typesetting/README.md) | `Typesetting.game.zip` | `/trigger type.action set 1` |
 
 ## Play from source
@@ -44,7 +45,7 @@ To run one job locally, put JDK 25 on `PATH` and install the pinned Lean toolcha
 Python 3, curl, jq, ripgrep, shasum and unzip. Set `ORIA_SERVER_JAR` to the absolute
 path of the server from `../oria/minecraft-26.3.lock.json` or put it at
 `../oria/.lake/minecraft/server-26.3.jar`. Run `scripts/ci Spider` from this directory
-to test both walking and terrain and stage the shipping ZIP in `dist/Spider/`.
+to test procedural walking, neural locomotion, training and terrain, and stage the shipping ZIP in `dist/Spider/`.
 
 To publish, open **Actions → Release datapacks → Run workflow**, select the branch,
 enter a new tag such as `v1.0.0` and optionally select **Mark as a pre-release**.

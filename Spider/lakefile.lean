@@ -11,8 +11,11 @@ input_file robot where
 input_file collision where
   path := "assets/collision.json"
 
+input_file policy where
+  path := "assets/policy.json"
+
 @[default_target]
 lean_lib Spider where
-  needs := #[robot, collision]
+  needs := #[robot, collision, policy]
 
 lean_lib SpiderTests
